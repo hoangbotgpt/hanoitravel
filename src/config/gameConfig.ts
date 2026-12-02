@@ -61,6 +61,25 @@ export const EXTRA_HEAVY_TRUCK_MODEL_PATHS: readonly string[] = [
   '/assets/traffic/trucks/semi_container45_grey.glb',
   '/assets/traffic/trucks/semi_container45_red.glb'
 ];
+export const RECKLESS_MOTO_MODEL_PATHS: readonly string[] = [
+  '/assets/traffic/bikes/racing_boy_yamaha.glb'
+];
+export const MOTORBIKE_MODEL_PATHS: readonly string[] = [
+  '/assets/traffic/bikes/scooter_rider.glb'
+];
+export const BICYCLE_MODEL_PATHS: readonly string[] = [
+  '/assets/traffic/bicycles/xehoa_dapxe.glb',
+  '/assets/traffic/bicycles/rider_male_bike.glb'
+];
+export const PEDESTRIAN_MODEL_PATHS: readonly string[] = [
+  '/assets/traffic/pedestrians/man1_walk.glb',
+  '/assets/traffic/pedestrians/woman1_walk.glb'
+];
+export const EXTRA_PEDESTRIAN_MODEL_PATHS: readonly string[] = [
+  '/assets/traffic/pedestrians/woman2_walk.glb',
+  '/assets/traffic/pedestrians/woman3_walk.glb',
+  '/assets/traffic/pedestrians/woman4_walk.glb'
+];
 export const DRACO_DECODER_PATH = '/assets/draco/';
 
 export type BikeId = 'honda' | 'vinfast' | 'suzuki_rgv' | 'suzuki_gsxs';

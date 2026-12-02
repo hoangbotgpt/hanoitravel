@@ -40,7 +40,7 @@ import {
   type TaxiEncounterSlot,
   type TrafficDirection
 } from '../core/trafficRules.ts';
-import { TAXI_WHEEL_RADIUS } from '../world/taxiLoader.ts';
+import { TAXI_WHEEL_RADIUS, type PedestrianTemplate } from '../world/taxiLoader.ts';
 import { TrafficVisualPool } from '../world/trafficModels.ts';
 import type { PlayerPose } from './playerController.ts';
 
@@ -184,6 +184,38 @@ export class TrafficSpawner {
 
   public addHeavyTruckTemplates(templates: THREE.Group[]): void {
     this.pool.addHeavyTruckTemplates(templates);
+  }
+
+  public setRecklessMotoTemplates(templates: THREE.Group[]): void {
+    this.pool.setRecklessMotoTemplates(templates);
+  }
+
+  public addRecklessMotoTemplates(templates: THREE.Group[]): void {
+    this.pool.addRecklessMotoTemplates(templates);
+  }
+
+  public setMotorbikeTemplates(templates: THREE.Group[]): void {
+    this.pool.setMotorbikeTemplates(templates);
+  }
+
+  public addMotorbikeTemplates(templates: THREE.Group[]): void {
+    this.pool.addMotorbikeTemplates(templates);
+  }
+
+  public setBicycleTemplates(templates: PedestrianTemplate[]): void {
+    this.pool.setBicycleTemplates(templates);
+  }
+
+  public addBicycleTemplates(templates: PedestrianTemplate[]): void {
+    this.pool.addBicycleTemplates(templates);
+  }
+
+  public setPedestrianTemplates(templates: PedestrianTemplate[]): void {
+    this.pool.setPedestrianTemplates(templates);
+  }
+
+  public addPedestrianTemplates(templates: PedestrianTemplate[]): void {
+    this.pool.addPedestrianTemplates(templates);
   }
 
   public reset(stageId: StageId, difficultyId: DifficultyId): void {
@@ -352,6 +384,13 @@ export class TrafficSpawner {
         } else {
           obs.currentSpeed = 0;
         }
+        const pedMixer = obs.mesh.userData.pedestrianMixer as
+          | THREE.AnimationMixer
+          | undefined;
+        if (pedMixer && obs.currentSpeed > 0.05) {
+          const speedFactor = Math.max(0.65, Math.min(1.8, obs.currentSpeed / 1.45));
+          pedMixer.update(safeDt * speedFactor);
+        }
         obs.laneIndex = this.nearestLaneIndex(obs.lateralOffset);
       } else {
         if (obs.type === 'reckless_moto') {
@@ -475,6 +514,17 @@ export class TrafficSpawner {
           for (const wheel of obs.mesh.userData.taxiWheels as THREE.Object3D[]) {
             wheel.rotation.x -= wheelSpin;
           }
+        }
+        const vehMixer = obs.mesh.userData.vehicleMixer as
+          | THREE.AnimationMixer
+          | undefined;
+        if (vehMixer && obs.currentSpeed > 0.05) {
+          const baseSpeed =
+            typeof obs.mesh.userData.vehicleAnimBaseSpeed === 'number'
+              ? obs.mesh.userData.vehicleAnimBaseSpeed
+              : 10;
+          const speedFactor = Math.max(0.5, Math.min(2.0, obs.currentSpeed / baseSpeed));
+          vehMixer.update(safeDt * speedFactor);
         }
       }
 
@@ -766,6 +816,18 @@ export class TrafficSpawner {
           ct.lateralOffset = clampedStopX;
           ct.currentSpeed = 0;
         }
+      }
+
+      const vehMixer = ct.mesh.userData.vehicleMixer as
+        | THREE.AnimationMixer
+        | undefined;
+      if (vehMixer && ct.currentSpeed > 0.05) {
+        const baseSpeed =
+          typeof ct.mesh.userData.vehicleAnimBaseSpeed === 'number'
+            ? ct.mesh.userData.vehicleAnimBaseSpeed
+            : 10;
+        const speedFactor = Math.max(0.5, Math.min(2.0, ct.currentSpeed / baseSpeed));
+        vehMixer.update(dt * speedFactor);
       }
 
       const outOfBounds =
@@ -1411,11 +1473,19 @@ export class TrafficSpawner {
     hasBusGltf: boolean;
     hasTruckGltf: boolean;
     hasHeavyTruckGltf: boolean;
+    hasRecklessMotoGltf: boolean;
+    hasMotorbikeGltf: boolean;
+    hasBicycleGltf: boolean;
+    hasPedestrianGltf: boolean;
   } {
     return {
       hasBusGltf: this.pool.hasBusTemplate(),
       hasTruckGltf: this.pool.hasTruckTemplate(),
-      hasHeavyTruckGltf: this.pool.hasHeavyTruckTemplate()
+      hasHeavyTruckGltf: this.pool.hasHeavyTruckTemplate(),
+      hasRecklessMotoGltf: this.pool.hasRecklessMotoTemplate(),
+      hasMotorbikeGltf: this.pool.hasMotorbikeTemplates(),
+      hasBicycleGltf: this.pool.hasBicycleTemplates(),
+      hasPedestrianGltf: this.pool.hasPedestrianTemplates()
     };
   }
 

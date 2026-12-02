@@ -64,6 +64,8 @@ function createMockPool(): TrafficVisualPool {
     hasBusTemplate: () => true,
     hasTruckTemplate: () => true,
     hasHeavyTruckTemplate: () => true,
+    hasRecklessMotoTemplate: () => true,
+    hasPedestrianTemplates: () => true,
     dispose: () => {}
   } as unknown as TrafficVisualPool;
 }

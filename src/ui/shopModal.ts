@@ -210,7 +210,7 @@ export class ShopModal {
             type="button"
             class="retro-btn shop-card-btn shop-test-btn"
             data-shop-test-bike="${escapeHtml(item.id)}"
-          >CHẠY THỬ NGAY</button>
+          >CHẠY THỬ (1 PHÚT)</button>
         </div>
       `;
     } else {

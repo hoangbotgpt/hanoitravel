@@ -20,6 +20,7 @@ import {
   pauseGame,
   resetSession,
   resumeGame,
+  tickTestRideTimer,
   updateDistanceProgress,
   type GameScreen,
   type GameSessionState
@@ -58,9 +59,13 @@ import { MenuShowroom } from '../world/menuShowroom.ts';
 import { RetroPostPipeline } from '../world/retroPostProcessing.ts';
 import {
   disposeTrafficLoaderWorkers,
+  loadBicycleTrafficTemplates,
   loadBusTrafficTemplates,
   loadCarTrafficTemplates,
   loadHeavyTruckTrafficTemplates,
+  loadMotorbikeTrafficTemplates,
+  loadPedestrianTrafficTemplates,
+  loadRecklessMotoTrafficTemplates,
   loadTaxiTrafficTemplate,
   loadTruckTrafficTemplates,
   streamExtraTrafficTemplates
@@ -109,6 +114,10 @@ export interface HanoiDebugSnapshot {
   busGltfLoaded: boolean;
   truckGltfLoaded: boolean;
   heavyTruckGltfLoaded: boolean;
+  recklessMotoGltfLoaded: boolean;
+  motorbikeGltfLoaded: boolean;
+  bicycleGltfLoaded: boolean;
+  pedestrianGltfLoaded: boolean;
   renderCalls: number;
   renderTriangles: number;
   crashPhase: CrashPhase;
@@ -121,6 +130,8 @@ export interface HanoiDebugSnapshot {
   engineGear: number;
   careerWallet: number;
   shopOpen: boolean;
+  isTestRide: boolean;
+  testRideRemainingSeconds: number;
   muted: boolean;
   volume: number;
   retroEnabled: boolean;
@@ -160,6 +171,10 @@ export interface HanoiDebugApi {
   readonly busGltfLoaded: boolean;
   readonly truckGltfLoaded: boolean;
   readonly heavyTruckGltfLoaded: boolean;
+  readonly recklessMotoGltfLoaded: boolean;
+  readonly motorbikeGltfLoaded: boolean;
+  readonly bicycleGltfLoaded: boolean;
+  readonly pedestrianGltfLoaded: boolean;
   readonly renderCalls: number;
   readonly renderTriangles: number;
   readonly crashPhase: CrashPhase;
@@ -171,6 +186,8 @@ export interface HanoiDebugApi {
   readonly engineGear: number;
   readonly careerWallet: number;
   readonly shopOpen: boolean;
+  readonly isTestRide: boolean;
+  readonly testRideRemainingSeconds: number;
   setInputForDebug: (partial: Partial<PlayerInputState>) => HanoiDebugSnapshot;
   setStageForDebug: (stageId: StageId) => HanoiDebugSnapshot;
   setDistanceForDebug: (dist: number) => HanoiDebugSnapshot;
@@ -247,6 +264,7 @@ export class GameEngine {
   private menuSpinElapsed = 0;
   private displayKmh = 0;
   private skidSparkAccum = 0;
+  private testRideWarningShown = false;
 
   private lastViewportW = 0;
   private lastViewportH = 0;
@@ -430,6 +448,11 @@ export class GameEngine {
         this.attachActiveBike(bikeId);
         this.hud.setSelectedBike(bikeId);
         this.renderHud();
+      },
+      onOpenShopFromTestRide: () => {
+        this.audioManager.unlock();
+        this.backToMenu();
+        this.hud.setShopOpen(true);
       }
     });
 
@@ -514,7 +537,11 @@ export class GameEngine {
         carTemplates,
         busTemplates,
         truckTemplates,
-        heavyTruckTemplates
+        heavyTruckTemplates,
+        recklessMotoTemplates,
+        motorbikeTemplates,
+        bicycleTemplates,
+        pedestrianTemplates
       ] = await Promise.all([
         loadPlayerBike('honda'),
         loadPlayerBike('vinfast'),
@@ -524,7 +551,11 @@ export class GameEngine {
         loadCarTrafficTemplates(),
         loadBusTrafficTemplates(),
         loadTruckTrafficTemplates(),
-        loadHeavyTruckTrafficTemplates()
+        loadHeavyTruckTrafficTemplates(),
+        loadRecklessMotoTrafficTemplates(),
+        loadMotorbikeTrafficTemplates(),
+        loadBicycleTrafficTemplates(),
+        loadPedestrianTrafficTemplates()
       ]);
       this.bikeModels.honda = hondaGroup;
       this.bikeModels.vinfast = vinfastGroup;
@@ -545,6 +576,18 @@ export class GameEngine {
       if (heavyTruckTemplates.length > 0) {
         this.trafficSpawner.setHeavyTruckTemplates(heavyTruckTemplates);
       }
+      if (recklessMotoTemplates.length > 0) {
+        this.trafficSpawner.setRecklessMotoTemplates(recklessMotoTemplates);
+      }
+      if (motorbikeTemplates.length > 0) {
+        this.trafficSpawner.setMotorbikeTemplates(motorbikeTemplates);
+      }
+      if (bicycleTemplates.length > 0) {
+        this.trafficSpawner.setBicycleTemplates(bicycleTemplates);
+      }
+      if (pedestrianTemplates.length > 0) {
+        this.trafficSpawner.setPedestrianTemplates(pedestrianTemplates);
+      }
     } finally {
       disposeBikeLoaderWorkers();
       void streamExtraTrafficTemplates({
@@ -552,6 +595,7 @@ export class GameEngine {
         onBus: (tpl) => this.trafficSpawner.addBusTemplates([tpl]),
         onTruck: (tpl) => this.trafficSpawner.addTruckTemplates([tpl]),
         onHeavyTruck: (tpl) => this.trafficSpawner.addHeavyTruckTemplates([tpl]),
+        onPedestrian: (tpl) => this.trafficSpawner.addPedestrianTemplates([tpl]),
         shouldCancel: () => this.disposed
       }).finally(() => disposeTrafficLoaderWorkers());
     }
@@ -663,13 +707,15 @@ export class GameEngine {
     }
     const { bikeId, difficultyId } = this.state;
     const initialStageId = this.parseStageParamFromUrl() ?? this.selectedMenuStageId;
-    this.state = resetSession(bikeId, difficultyId, 'playing', initialStageId);
+    const isTestRide = !this.profile.ownedBikes.includes(bikeId);
+    this.state = resetSession(bikeId, difficultyId, 'playing', initialStageId, isTestRide);
     this.currentRouteFeatures = getStageRouteFeatures(initialStageId);
     this.coldFineTracker.reset();
     this.prevPlayerDistance = 0;
     this.cooldown.reset();
     this.crashEffects.clear();
     this.skidSparkAccum = 0;
+    this.testRideWarningShown = false;
     this.hud.hidePenaltyToast();
 
     this.worldManager.buildStage(initialStageId);
@@ -908,7 +954,7 @@ export class GameEngine {
       const netEarned = outcome.settlement
         ? Math.max(0, outcome.settlement.netChange)
         : outcome.baseReward + outcome.perfectBonus;
-      if (netEarned > 0) {
+      if (netEarned > 0 && !this.state.isTestRide) {
         this.profile = creditCareerEarnings(this.profile, netEarned, stage.length);
         this.hud.setCareerProfile(this.profile);
       }
@@ -1018,25 +1064,49 @@ export class GameEngine {
       const speedRatio = pose.speed / Math.max(1, BIKES[this.state.bikeId].maxSpeed);
       this.audioManager.updateEngine(speedRatio, !recovering, {
         isBraking: pose.isBraking,
+        isAccelerating: this.playerController.isAccelerating(),
         speed: pose.speed
       });
 
-      if (!recovering && this.cooldown.canCollide()) {
-        const hitObs = this.trafficSpawner.checkPlayerCollision(pose);
-        if (hitObs) {
-          this.handleCollision(hitObs.type, hitObs.lateralOffset);
-        }
-      }
-
+      const testRideTick = tickTestRideTimer(this.state, dt);
+      this.state = testRideTick.state;
       if (
-        this.state.screen === 'playing' &&
-        !this.playerController.isCrashRecovering() &&
-        pose.distance >= stage.length - 0.5
+        this.state.isTestRide &&
+        !this.testRideWarningShown &&
+        this.state.testRideRemainingSeconds <= 15 &&
+        this.state.testRideRemainingSeconds > 0
       ) {
-        this.finishCurrentStage();
+        this.testRideWarningShown = true;
+        this.hud.showInfoToast('⏱ Còn 15 giây chạy thử xe!');
+        this.audioManager.playWarningBeep();
       }
 
-      this.renderHud();
+      if (testRideTick.expiredNow) {
+        this.playerController.clearInput();
+        this.audioManager.updateEngine(0, false, { isBraking: false, speed: 0 });
+        this.audioManager.playWarningBeep();
+        if (this.activeBikeGroup) {
+          this.activeBikeGroup.visible = true;
+        }
+        this.renderHud();
+      } else {
+        if (!recovering && this.cooldown.canCollide()) {
+          const hitObs = this.trafficSpawner.checkPlayerCollision(pose);
+          if (hitObs) {
+            this.handleCollision(hitObs.type, hitObs.lateralOffset);
+          }
+        }
+
+        if (
+          this.state.screen === 'playing' &&
+          !this.playerController.isCrashRecovering() &&
+          pose.distance >= stage.length - 0.5
+        ) {
+          this.finishCurrentStage();
+        }
+
+        this.renderHud();
+      }
     } else if (this.state.screen === 'game_over') {
       this.playerController.setBrakeLightLit(false);
       this.audioManager.updateEngine(0, false, { isBraking: false, speed: 0 });
@@ -1188,6 +1258,10 @@ export class GameEngine {
       busGltfLoaded: heavyStats.hasBusGltf,
       truckGltfLoaded: heavyStats.hasTruckGltf,
       heavyTruckGltfLoaded: heavyStats.hasHeavyTruckGltf,
+      recklessMotoGltfLoaded: heavyStats.hasRecklessMotoGltf,
+      motorbikeGltfLoaded: heavyStats.hasMotorbikeGltf,
+      bicycleGltfLoaded: heavyStats.hasBicycleGltf,
+      pedestrianGltfLoaded: heavyStats.hasPedestrianGltf,
       renderCalls: this.renderer.info.render.calls,
       renderTriangles: this.renderer.info.render.triangles,
       crashPhase: this.playerController.getCrashPhase(),
@@ -1200,6 +1274,8 @@ export class GameEngine {
       engineGear: audioTelemetry.gear,
       careerWallet: this.profile.careerWallet,
       shopOpen: this.hud.isShopOpen(),
+      isTestRide: this.state.isTestRide,
+      testRideRemainingSeconds: this.state.testRideRemainingSeconds,
       muted: this.audioManager.isMuted(),
       volume: this.audioManager.getVolume(),
       retroEnabled: this.postPipeline.isEnabled(),
@@ -1306,6 +1382,18 @@ export class GameEngine {
       get heavyTruckGltfLoaded() {
         return engine.trafficSpawner.getHeavyModelStats().hasHeavyTruckGltf;
       },
+      get recklessMotoGltfLoaded() {
+        return engine.trafficSpawner.getHeavyModelStats().hasRecklessMotoGltf;
+      },
+      get motorbikeGltfLoaded() {
+        return engine.trafficSpawner.getHeavyModelStats().hasMotorbikeGltf;
+      },
+      get bicycleGltfLoaded() {
+        return engine.trafficSpawner.getHeavyModelStats().hasBicycleGltf;
+      },
+      get pedestrianGltfLoaded() {
+        return engine.trafficSpawner.getHeavyModelStats().hasPedestrianGltf;
+      },
       get renderCalls() {
         return engine.renderer.info.render.calls;
       },
@@ -1338,6 +1426,12 @@ export class GameEngine {
       },
       get shopOpen() {
         return engine.hud.isShopOpen();
+      },
+      get isTestRide() {
+        return engine.state.isTestRide;
+      },
+      get testRideRemainingSeconds() {
+        return engine.state.testRideRemainingSeconds;
       },
       setInputForDebug: (partial: Partial<PlayerInputState>) => {
         engine.playerController.setInputState(partial);

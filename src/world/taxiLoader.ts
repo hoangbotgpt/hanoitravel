@@ -2,7 +2,23 @@ import * as THREE from 'three';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import {
+  BICYCLE_RIDER_LIVERIES,
+  RECKLESS_MOTO_LIVERIES,
+  SCOOTER_LIVERIES,
+  XEHOA_LIVERIES,
+  recolorBlueLiveryRgba,
+  recolorNeutralScooterRgba,
+  type BicycleRiderLiverySpec,
+  type BlousePatternStyle,
+  type RecolorLiveryOptions,
+  type RecklessMotoLiverySpec,
+  type ScooterLiverySpec,
+  type XeHoaLiverySpec
+} from '../core/liveryRecolor.ts';
+import {
+  BICYCLE_MODEL_PATHS,
   BUS_MODEL_PATH,
   BUS_MODEL_PATHS,
   CAR_MODEL_PATHS,
@@ -10,8 +26,12 @@ import {
   EXTRA_BUS_MODEL_PATHS,
   EXTRA_CAR_MODEL_PATHS,
   EXTRA_HEAVY_TRUCK_MODEL_PATHS,
+  EXTRA_PEDESTRIAN_MODEL_PATHS,
   EXTRA_TRUCK_MODEL_PATHS,
   HEAVY_TRUCK_MODEL_PATHS,
+  MOTORBIKE_MODEL_PATHS,
+  PEDESTRIAN_MODEL_PATHS,
+  RECKLESS_MOTO_MODEL_PATHS,
   TAXI_MODEL_PATH,
   TRUCK_MODEL_PATH,
   TRUCK_MODEL_PATHS
@@ -527,30 +547,46 @@ export async function loadExtraHeavyTruckTrafficTemplates(): Promise<THREE.Group
   return loadTruckTemplateGroup(EXTRA_HEAVY_TRUCK_MODEL_PATHS, buildHeavyTruckTemplate);
 }
 
+export interface AnimatedTrafficTemplate {
+  variant: string;
+  scene: THREE.Group;
+  animations: THREE.AnimationClip[];
+}
+
+export type PedestrianTemplate = AnimatedTrafficTemplate;
+
 export interface TrafficStreamCallbacks {
   onCar?: (template: THREE.Group) => void;
   onBus?: (template: THREE.Group) => void;
   onTruck?: (template: THREE.Group) => void;
   onHeavyTruck?: (template: THREE.Group) => void;
+  onPedestrian?: (template: PedestrianTemplate) => void;
   shouldCancel?: () => boolean;
 }
 
 /**
- * Streams additional car, bus, light truck, and heavy truck variants one by one
- * with a 120ms pause between uploads so WebGL never hits a frame hitch.
+ * Streams additional car, bus, light truck, heavy truck, and pedestrian variants
+ * one by one with a 120ms pause between uploads so WebGL never hits a frame hitch.
  */
 export async function streamExtraTrafficTemplates(
   callbacks: TrafficStreamCallbacks
 ): Promise<void> {
-  const queue: Array<{ kind: 'car' | 'bus' | 'truck' | 'heavy'; path: string }> = [];
-  const streams: Array<{ kind: 'car' | 'bus' | 'truck' | 'heavy'; paths: readonly string[] }> = [
+  const queue: Array<{
+    kind: 'car' | 'bus' | 'truck' | 'heavy' | 'pedestrian';
+    path: string;
+  }> = [];
+  const streams: Array<{
+    kind: 'car' | 'bus' | 'truck' | 'heavy' | 'pedestrian';
+    paths: readonly string[];
+  }> = [
+    { kind: 'pedestrian', paths: EXTRA_PEDESTRIAN_MODEL_PATHS },
     { kind: 'heavy', paths: EXTRA_HEAVY_TRUCK_MODEL_PATHS },
     { kind: 'car', paths: EXTRA_CAR_MODEL_PATHS },
     { kind: 'truck', paths: EXTRA_TRUCK_MODEL_PATHS },
     { kind: 'bus', paths: EXTRA_BUS_MODEL_PATHS }
   ];
 
-  // Round-robin interleave so key archetypes (container, hatch, suv, pickup, van, ecoline)
+  // Round-robin interleave so key archetypes (pedestrian, container, hatch, suv, pickup, van, ecoline)
   // land early, while irizar_i6 (last in EXTRA_BUS_MODEL_PATHS) finishes near the tail.
   const maxLen = Math.max(...streams.map((s) => s.paths.length));
   for (let i = 0; i < maxLen; i++) {
@@ -574,8 +610,12 @@ export async function streamExtraTrafficTemplates(
         callbacks.onBus?.(buildBusVariantTemplate(item.path, gltf.scene));
       } else if (item.kind === 'truck') {
         callbacks.onTruck?.(buildLightTruckTemplate(item.path, variantName, gltf.scene));
-      } else {
+      } else if (item.kind === 'heavy') {
         callbacks.onHeavyTruck?.(buildHeavyTruckTemplate(item.path, variantName, gltf.scene));
+      } else {
+        callbacks.onPedestrian?.(
+          buildPedestrianTemplate(variantName, gltf.scene, gltf.animations)
+        );
       }
     } catch (err) {
       console.warn(`[taxiLoader] Failed to stream ${item.path}:`, err);
@@ -609,4 +649,834 @@ export async function loadTruckTrafficTemplate(): Promise<THREE.Group | null> {
     console.warn('[taxiLoader] Failed to load xe_tai_canter.glb, using fallback:', err);
     return null;
   }
+}
+
+function buildRecklessMotoTemplate(
+  variantName: string,
+  gltfScene: THREE.Group
+): THREE.Group {
+  const root = new THREE.Group();
+  root.name = `RecklessMoto_${variantName}_Template`;
+
+  normalizeByTargetLength(gltfScene, Math.PI, 2.22);
+
+  gltfScene.traverse((child) => {
+    if (!(child as THREE.Mesh).isMesh) return;
+    const mesh = child as THREE.Mesh;
+    const mats = (Array.isArray(mesh.material) ? mesh.material : [mesh.material]).filter(
+      (m): m is THREE.Material => Boolean(m)
+    );
+    const isGlassOrCornea = mats.some(
+      (m) =>
+        m.transparent ||
+        /glass|window|windshield|windscreen|cornea|blinn8sg/i.test(m.name)
+    );
+    mesh.castShadow = !isGlassOrCornea;
+    mesh.receiveShadow = true;
+
+    for (const mat of mats) {
+      if (isGlassOrCornea) {
+        mat.depthWrite = false;
+      }
+      if (mat instanceof THREE.MeshStandardMaterial) {
+        mat.envMapIntensity = 1.25;
+      }
+    }
+  });
+
+  root.userData.isGltfRecklessMoto = true;
+  root.userData.recklessMotoVariant = variantName;
+  root.add(gltfScene);
+  return root;
+}
+
+function createMappedCanvasTexture(
+  sourceTex: THREE.Texture,
+  maxDim: number,
+  mapRgba: (
+    rgba: Uint8ClampedArray,
+    width: number,
+    height: number
+  ) => Uint8ClampedArray
+): THREE.Texture | null {
+  if (typeof document === 'undefined') return null;
+  const img = sourceTex.image as
+    | (CanvasImageSource & { width?: number; height?: number })
+    | undefined;
+  if (!img || !img.width || !img.height) return null;
+
+  const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+  const w = Math.max(1, Math.round(img.width * scale));
+  const h = Math.max(1, Math.round(img.height * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  try {
+    ctx.drawImage(img, 0, 0, w, h);
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const remapped = mapRgba(imgData.data, w, h);
+    imgData.data.set(remapped);
+    ctx.putImageData(imgData, 0, 0);
+  } catch {
+    return null;
+  }
+
+  const outTex = new THREE.CanvasTexture(canvas);
+  outTex.flipY = sourceTex.flipY;
+  outTex.wrapS = sourceTex.wrapS;
+  outTex.wrapT = sourceTex.wrapT;
+  outTex.colorSpace = THREE.SRGBColorSpace;
+  outTex.needsUpdate = true;
+  return outTex;
+}
+
+function createRecoloredCanvasTexture(
+  sourceTex: THREE.Texture,
+  livery: Pick<RecklessMotoLiverySpec, 'hueShiftDeg' | 'satScale' | 'lightShift'>,
+  maxDim: number,
+  blueBandOnly: boolean
+): THREE.Texture | null {
+  const opts: RecolorLiveryOptions = {
+    hueShiftDeg: livery.hueShiftDeg,
+    satScale: livery.satScale,
+    lightShift: livery.lightShift,
+    blueBandOnly
+  };
+  return createMappedCanvasTexture(sourceTex, maxDim, (rgba) =>
+    recolorBlueLiveryRgba(rgba, opts)
+  );
+}
+
+function createScooterRecoloredTexture(
+  sourceTex: THREE.Texture,
+  livery: ScooterLiverySpec,
+  maxDim = 512
+): THREE.Texture | null {
+  return createMappedCanvasTexture(sourceTex, maxDim, (rgba, w, h) =>
+    recolorNeutralScooterRgba(rgba, w, h, livery)
+  );
+}
+
+function hexToCss(hex: number): string {
+  return `#${hex.toString(16).padStart(6, '0')}`;
+}
+
+function createFabricPatternTexture(
+  baseHex: number,
+  accentHex: number,
+  pattern: BlousePatternStyle
+): THREE.Texture | null {
+  if (pattern === 'solid' || typeof document === 'undefined') return null;
+
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.fillStyle = hexToCss(baseHex);
+  ctx.fillRect(0, 0, size, size);
+  ctx.fillStyle = hexToCss(accentHex);
+  ctx.strokeStyle = hexToCss(accentHex);
+
+  if (pattern === 'polka_dot') {
+    for (let y = 16; y < size; y += 32) {
+      const rowOffset = Math.floor(y / 32) % 2 === 1 ? 16 : 0;
+      for (let x = 16 + rowOffset; x < size + 16; x += 32) {
+        ctx.beginPath();
+        ctx.arc(x % size, y, 5.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  } else if (pattern === 'stripes') {
+    ctx.globalAlpha = 0.78;
+    for (let x = 0; x < size; x += 16) {
+      ctx.fillRect(x, 0, 5, size);
+    }
+    ctx.globalAlpha = 1;
+  } else if (pattern === 'plaid') {
+    ctx.globalAlpha = 0.45;
+    for (let i = 0; i < size; i += 32) {
+      ctx.fillRect(i, 0, 9, size);
+      ctx.fillRect(0, i, size, 9);
+    }
+    ctx.globalAlpha = 1;
+  } else if (pattern === 'brocade') {
+    ctx.lineWidth = 2;
+    ctx.globalAlpha = 0.72;
+    for (let y = 16; y < size; y += 32) {
+      for (let x = 16; x < size; x += 32) {
+        ctx.beginPath();
+        ctx.moveTo(x, y - 9);
+        ctx.lineTo(x + 9, y);
+        ctx.lineTo(x, y + 9);
+        ctx.lineTo(x - 9, y);
+        ctx.closePath();
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(x, y, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(4, 4);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createRecklessMotoLiveryVariant(
+  baseTemplate: THREE.Group,
+  livery: RecklessMotoLiverySpec
+): THREE.Group {
+  if (livery.hueShiftDeg === 0) {
+    baseTemplate.name = `RecklessMoto_${livery.id}_Template`;
+    baseTemplate.userData.recklessMotoVariant = livery.id;
+    baseTemplate.userData.isGltfRecklessMoto = true;
+    return baseTemplate;
+  }
+
+  const variantRoot = baseTemplate.clone(true);
+  variantRoot.name = `RecklessMoto_${livery.id}_Template`;
+  variantRoot.userData = {
+    ...baseTemplate.userData,
+    isGltfRecklessMoto: true,
+    recklessMotoVariant: livery.id
+  };
+
+  const matCache = new Map<THREE.Material, THREE.Material>();
+  const texCache = new Map<string, THREE.Texture | null>();
+
+  const cloneForMat = (srcMat: THREE.Material): THREE.Material => {
+    const existing = matCache.get(srcMat);
+    if (existing) return existing;
+
+    const lower = srcMat.name.toLowerCase();
+    const isBikeAtlas = lower.includes('bike_atlas');
+    const isSuit = lower.includes('suite');
+    const isAccent = lower.includes('blinn19sg');
+    const isShoe = lower.includes('shoe');
+    const isHair = lower.includes('wolf3d_hair');
+
+    if (!isBikeAtlas && !isSuit && !isAccent && !isShoe && !isHair) {
+      return srcMat;
+    }
+
+    const cloned = srcMat.clone();
+    if (cloned instanceof THREE.MeshStandardMaterial) {
+      if (isBikeAtlas && cloned.map) {
+        const key = `bike_${cloned.map.uuid}`;
+        let tex = texCache.get(key);
+        if (tex === undefined) {
+          tex = createRecoloredCanvasTexture(cloned.map, livery, 512, true);
+          texCache.set(key, tex);
+        }
+        if (tex) cloned.map = tex;
+      } else if (isSuit && cloned.map) {
+        const key = `suit_${cloned.map.uuid}`;
+        let tex = texCache.get(key);
+        if (tex === undefined) {
+          tex = createRecoloredCanvasTexture(cloned.map, livery, 256, false);
+          texCache.set(key, tex);
+        }
+        if (tex) cloned.map = tex;
+      } else if (isAccent && livery.accentHex !== null) {
+        cloned.color.setHex(livery.accentHex);
+      } else if (isShoe && livery.shoeHex !== null) {
+        cloned.color.setHex(livery.shoeHex);
+      } else if (isHair && livery.hairHex !== null) {
+        cloned.color.setHex(livery.hairHex);
+      }
+      cloned.needsUpdate = true;
+    }
+
+    matCache.set(srcMat, cloned);
+    return cloned;
+  };
+
+  variantRoot.traverse((child) => {
+    if (!(child as THREE.Mesh).isMesh) return;
+    const mesh = child as THREE.Mesh;
+    if (Array.isArray(mesh.material)) {
+      mesh.material = mesh.material.map((m) => (m ? cloneForMat(m) : m));
+    } else if (mesh.material) {
+      mesh.material = cloneForMat(mesh.material);
+    }
+  });
+
+  return variantRoot;
+}
+
+/**
+ * Loads reckless sport-motorbike (racing_boy_yamaha) GLB templates normalized
+ * to real-world length (2.22m), grounded at y = 0, facing game forward -Z,
+ * expanded into 6 distinct street-racing color liveries.
+ */
+export async function loadRecklessMotoTrafficTemplates(): Promise<THREE.Group[]> {
+  const gltfLoader = getSharedTrafficGltfLoader();
+  const results = await Promise.allSettled(
+    RECKLESS_MOTO_MODEL_PATHS.map(async (modelPath) => {
+      const variantName = getVariantNameFromPath(modelPath);
+      const gltf = await gltfLoader.loadAsync(modelPath);
+      const baseTemplate = buildRecklessMotoTemplate(variantName, gltf.scene);
+      return RECKLESS_MOTO_LIVERIES.map((livery) =>
+        createRecklessMotoLiveryVariant(baseTemplate, livery)
+      );
+    })
+  );
+
+  const loaded: THREE.Group[] = [];
+  results.forEach((res, idx) => {
+    if (res.status === 'fulfilled') {
+      loaded.push(...res.value);
+    } else {
+      console.warn(
+        `[taxiLoader] Failed to load ${RECKLESS_MOTO_MODEL_PATHS[idx]}:`,
+        res.reason
+      );
+    }
+  });
+  return loaded;
+}
+
+function buildPedestrianTemplate(
+  variantName: string,
+  gltfScene: THREE.Group,
+  animations: THREE.AnimationClip[]
+): PedestrianTemplate {
+  const root = new THREE.Group();
+  root.name = `Pedestrian_${variantName}_Template`;
+
+  gltfScene.rotation.y = Math.PI;
+  gltfScene.scale.setScalar(1);
+  gltfScene.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(gltfScene);
+  const center = box.getCenter(new THREE.Vector3());
+  gltfScene.position.set(-center.x, 0, -center.z);
+  gltfScene.updateMatrixWorld(true);
+
+  gltfScene.traverse((child) => {
+    if (!(child as THREE.Mesh).isMesh) return;
+    const mesh = child as THREE.Mesh;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    if ((mesh as THREE.SkinnedMesh).isSkinnedMesh) {
+      mesh.frustumCulled = false;
+    }
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const mat of mats) {
+      if (mat instanceof THREE.MeshStandardMaterial) {
+        mat.envMapIntensity = 0.95;
+      }
+    }
+  });
+
+  root.userData.isGltfPedestrian = true;
+  root.userData.pedestrianVariant = variantName;
+  root.add(gltfScene);
+
+  return {
+    variant: variantName,
+    scene: root,
+    animations
+  };
+}
+
+/**
+ * Loads primary walking pedestrian GLB templates in parallel, oriented to face -Z
+ * and keeping their skinned skeleton + "Walk" animation clip intact.
+ */
+export async function loadPedestrianTrafficTemplates(): Promise<PedestrianTemplate[]> {
+  const gltfLoader = getSharedTrafficGltfLoader();
+  const results = await Promise.allSettled(
+    PEDESTRIAN_MODEL_PATHS.map(async (modelPath) => {
+      const variantName = getVariantNameFromPath(modelPath);
+      const gltf = await gltfLoader.loadAsync(modelPath);
+      return buildPedestrianTemplate(variantName, gltf.scene, gltf.animations);
+    })
+  );
+
+  const loaded: PedestrianTemplate[] = [];
+  results.forEach((res, idx) => {
+    if (res.status === 'fulfilled') {
+      loaded.push(res.value);
+    } else {
+      console.warn(
+        `[taxiLoader] Failed to load ${PEDESTRIAN_MODEL_PATHS[idx]}:`,
+        res.reason
+      );
+    }
+  });
+  return loaded;
+}
+
+export const SCOOTER_TARGET_LENGTH = 1.55;
+
+function buildScooterBaseTemplate(
+  variantName: string,
+  gltfScene: THREE.Group
+): THREE.Group {
+  const root = new THREE.Group();
+  root.name = `Motorbike_${variantName}_Template`;
+
+  normalizeByTargetLength(gltfScene, Math.PI, SCOOTER_TARGET_LENGTH);
+
+  gltfScene.traverse((child) => {
+    if (!(child as THREE.Mesh).isMesh) return;
+    const mesh = child as THREE.Mesh;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const mat of mats) {
+      if (mat instanceof THREE.MeshStandardMaterial) {
+        mat.envMapIntensity = 1.2;
+      }
+    }
+  });
+
+  root.userData.isGltfMotorbike = true;
+  root.userData.motorbikeVariant = variantName;
+  root.add(gltfScene);
+  return root;
+}
+
+function createScooterLiveryVariant(
+  baseTemplate: THREE.Group,
+  livery: ScooterLiverySpec
+): THREE.Group {
+  const variantRoot = baseTemplate.clone(true);
+  variantRoot.name = `Motorbike_${livery.id}_Template`;
+  variantRoot.userData = {
+    ...baseTemplate.userData,
+    isGltfMotorbike: true,
+    motorbikeVariant: livery.id
+  };
+
+  const matCache = new Map<THREE.Material, THREE.Material>();
+  const texCache = new Map<string, THREE.Texture | null>();
+
+  const cloneForMat = (srcMat: THREE.Material): THREE.Material => {
+    const existing = matCache.get(srcMat);
+    if (existing) return existing;
+
+    const lower = srcMat.name.toLowerCase();
+    const isScooterBody = lower.includes('material_01');
+    const isHelmet = lower.includes('helmet_mat');
+    const isRider = lower.includes('man1_mat');
+
+    if (!isScooterBody && !isHelmet && !isRider) {
+      return srcMat;
+    }
+
+    const cloned = srcMat.clone();
+    if (cloned instanceof THREE.MeshStandardMaterial) {
+      if (isScooterBody && cloned.map) {
+        const key = `scooter_${cloned.map.uuid}`;
+        let tex = texCache.get(key);
+        if (tex === undefined) {
+          tex = createScooterRecoloredTexture(cloned.map, livery, 512);
+          texCache.set(key, tex);
+        }
+        if (tex) {
+          cloned.map = tex;
+        } else {
+          cloned.color.setHex(livery.bodyHex);
+        }
+      } else if (isHelmet) {
+        cloned.color.setHex(livery.helmetHex);
+        cloned.roughness = livery.helmetRoughness;
+      } else if (
+        isRider &&
+        cloned.map &&
+        livery.riderJacketHueShiftDeg !== 0
+      ) {
+        const key = `rider_${cloned.map.uuid}`;
+        let tex = texCache.get(key);
+        if (tex === undefined) {
+          tex = createRecoloredCanvasTexture(
+            cloned.map,
+            {
+              hueShiftDeg: livery.riderJacketHueShiftDeg,
+              satScale: 1.05,
+              lightShift: 0
+            },
+            256,
+            true
+          );
+          texCache.set(key, tex);
+        }
+        if (tex) cloned.map = tex;
+      }
+      cloned.needsUpdate = true;
+    }
+
+    matCache.set(srcMat, cloned);
+    return cloned;
+  };
+
+  variantRoot.traverse((child) => {
+    if (!(child as THREE.Mesh).isMesh) return;
+    const mesh = child as THREE.Mesh;
+    if (Array.isArray(mesh.material)) {
+      mesh.material = mesh.material.map((m) => (m ? cloneForMat(m) : m));
+    } else if (mesh.material) {
+      mesh.material = cloneForMat(mesh.material);
+    }
+  });
+
+  return variantRoot;
+}
+
+/**
+ * Loads scooter-with-rider (`scooter_rider.glb`) GLB templates normalized
+ * to compact scooter length (1.55m, matching player bike height/width proportions),
+ * grounded at y = 0, facing -Z, and expands into 8 Hanoi street colorways and decal patterns.
+ */
+export async function loadMotorbikeTrafficTemplates(): Promise<THREE.Group[]> {
+  const gltfLoader = getSharedTrafficGltfLoader();
+  const results = await Promise.allSettled(
+    MOTORBIKE_MODEL_PATHS.map(async (modelPath) => {
+      const variantName = getVariantNameFromPath(modelPath);
+      const gltf = await gltfLoader.loadAsync(modelPath);
+      const baseTemplate = buildScooterBaseTemplate(variantName, gltf.scene);
+      return SCOOTER_LIVERIES.map((livery) =>
+        createScooterLiveryVariant(baseTemplate, livery)
+      );
+    })
+  );
+
+  const loaded: THREE.Group[] = [];
+  results.forEach((res, idx) => {
+    if (res.status === 'fulfilled') {
+      loaded.push(...res.value);
+    } else {
+      console.warn(
+        `[taxiLoader] Failed to load ${MOTORBIKE_MODEL_PATHS[idx]}:`,
+        res.reason
+      );
+    }
+  });
+  return loaded;
+}
+
+function computeStaticMeshBox(gltfScene: THREE.Group): THREE.Box3 {
+  const box = new THREE.Box3();
+  const childBox = new THREE.Box3();
+  let foundStatic = false;
+  gltfScene.traverse((child) => {
+    if (!(child as THREE.Mesh).isMesh) return;
+    if ((child as THREE.SkinnedMesh).isSkinnedMesh) return;
+    childBox.setFromObject(child);
+    if (!childBox.isEmpty()) {
+      box.union(childBox);
+      foundStatic = true;
+    }
+  });
+  if (!foundStatic) {
+    box.setFromObject(gltfScene);
+  }
+  return box;
+}
+
+function normalizeAnimatedBicycle(
+  gltfScene: THREE.Group,
+  yaw: number,
+  targetLength: number
+): void {
+  gltfScene.rotation.y = yaw;
+  gltfScene.scale.setScalar(1);
+  gltfScene.updateMatrixWorld(true);
+  const rawBox = computeStaticMeshBox(gltfScene);
+  const rawSize = rawBox.getSize(new THREE.Vector3());
+  const scale = targetLength / Math.max(0.01, rawSize.z);
+  gltfScene.scale.setScalar(scale);
+  gltfScene.updateMatrixWorld(true);
+  const scaledBox = computeStaticMeshBox(gltfScene);
+  const center = scaledBox.getCenter(new THREE.Vector3());
+  gltfScene.position.set(-center.x, -scaledBox.min.y, -center.z);
+  gltfScene.updateMatrixWorld(true);
+
+  gltfScene.traverse((child) => {
+    if (!(child as THREE.Mesh).isMesh) return;
+    const mesh = child as THREE.Mesh;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    if ((mesh as THREE.SkinnedMesh).isSkinnedMesh) {
+      mesh.frustumCulled = false;
+    }
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const mat of mats) {
+      if (mat instanceof THREE.MeshStandardMaterial) {
+        mat.envMapIntensity = 1.05;
+        if (/braid|eyebrow|eyelashes/i.test(mat.name)) {
+          mat.alphaTest = 0.25;
+          mat.transparent = false;
+          mat.side = THREE.DoubleSide;
+          mat.needsUpdate = true;
+        }
+      }
+    }
+  });
+}
+
+function cloneMaterialOverrides(
+  root: THREE.Group,
+  resolveMat: (srcMat: THREE.Material) => THREE.Material
+): void {
+  root.traverse((child) => {
+    if (!(child as THREE.Mesh).isMesh) return;
+    const mesh = child as THREE.Mesh;
+    if (Array.isArray(mesh.material)) {
+      mesh.material = mesh.material.map((m) => (m ? resolveMat(m) : m));
+    } else if (mesh.material) {
+      mesh.material = resolveMat(mesh.material);
+    }
+  });
+}
+
+function createXeHoaLiveryVariant(
+  baseRoot: THREE.Group,
+  animations: THREE.AnimationClip[],
+  livery: XeHoaLiverySpec
+): AnimatedTrafficTemplate {
+  const variantRoot = SkeletonUtils.clone(baseRoot) as THREE.Group;
+  variantRoot.name = `Bicycle_${livery.id}_Template`;
+  variantRoot.userData = {
+    ...baseRoot.userData,
+    isGltfBicycle: true,
+    bicycleVariant: livery.id,
+    vehicleAnimBaseSpeed: 10
+  };
+
+  const matCache = new Map<THREE.Material, THREE.Material>();
+  let blouseTex: THREE.Texture | null | undefined;
+
+  cloneMaterialOverrides(variantRoot, (srcMat) => {
+    const existing = matCache.get(srcMat);
+    if (existing) return existing;
+
+    const name = srcMat.name;
+    const flowerHex = livery.flowerColors[name];
+    const isBlouse = /female_elegantsuit01/i.test(name);
+    const isPants = /female_casualsuit01/i.test(name);
+    const isFrame = name === 'XD_Khung';
+    const isRim = name === 'XD_Vanh_Vang';
+    const isBasket = name === 'XD_Sot_Xanh';
+    const isHatStrap = name === 'Quai_Non_Mat';
+    const isKraft = name === 'XD_Giay_Kraft';
+
+    if (
+      flowerHex === undefined &&
+      !isBlouse &&
+      !isPants &&
+      !isFrame &&
+      !isRim &&
+      !isBasket &&
+      !isHatStrap &&
+      !isKraft
+    ) {
+      return srcMat;
+    }
+
+    const cloned = srcMat.clone();
+    if (cloned instanceof THREE.MeshStandardMaterial) {
+      if (isBlouse) {
+        if (blouseTex === undefined) {
+          blouseTex = createFabricPatternTexture(
+            livery.blouseHex,
+            livery.blouseAccentHex,
+            livery.blousePattern
+          );
+        }
+        if (blouseTex) {
+          cloned.map = blouseTex;
+          cloned.color.setHex(0xffffff);
+        } else {
+          cloned.map = null;
+          cloned.color.setHex(livery.blouseHex);
+        }
+      } else if (isPants) {
+        cloned.color.setHex(livery.pantsHex);
+      } else if (isFrame) {
+        cloned.color.setHex(livery.frameHex);
+      } else if (isRim) {
+        cloned.color.setHex(livery.rimHex);
+      } else if (isBasket) {
+        cloned.color.setHex(livery.basketHex);
+      } else if (isHatStrap) {
+        cloned.color.setHex(livery.hatStrapHex);
+      } else if (isKraft) {
+        cloned.color.setHex(livery.kraftHex);
+      } else if (flowerHex !== undefined) {
+        cloned.color.setHex(flowerHex);
+      }
+      cloned.needsUpdate = true;
+    }
+
+    matCache.set(srcMat, cloned);
+    return cloned;
+  });
+
+  return {
+    variant: livery.id,
+    scene: variantRoot,
+    animations
+  };
+}
+
+function createBicycleRiderLiveryVariant(
+  baseRoot: THREE.Group,
+  animations: THREE.AnimationClip[],
+  livery: BicycleRiderLiverySpec
+): AnimatedTrafficTemplate {
+  const variantRoot = SkeletonUtils.clone(baseRoot) as THREE.Group;
+  variantRoot.name = `Bicycle_${livery.id}_Template`;
+  variantRoot.userData = {
+    ...baseRoot.userData,
+    isGltfBicycle: true,
+    bicycleVariant: livery.id,
+    vehicleAnimBaseSpeed: 10
+  };
+
+  const matCache = new Map<THREE.Material, THREE.Material>();
+  let recoloredBodyTex: THREE.Texture | null | undefined;
+
+  cloneMaterialOverrides(variantRoot, (srcMat) => {
+    const existing = matCache.get(srcMat);
+    if (existing) return existing;
+
+    const name = srcMat.name;
+    const isPaint1 = name === 'paint1';
+    const isPaint2 = name === 'paint2';
+    const isCable = name === 'kabel';
+    const isSaddle = name === 'Leather';
+    const isHair = name === 'Hair_Short';
+    const isShoes = /Shoes05/i.test(name);
+    const isBody = /Young_caucasian_female/i.test(name);
+
+    if (
+      !isPaint1 &&
+      !isPaint2 &&
+      !isCable &&
+      !isSaddle &&
+      !isHair &&
+      !isShoes &&
+      !isBody
+    ) {
+      return srcMat;
+    }
+
+    const cloned = srcMat.clone();
+    if (cloned instanceof THREE.MeshStandardMaterial) {
+      if (isPaint1) {
+        cloned.color.setHex(livery.frameHex);
+      } else if (isPaint2) {
+        cloned.color.setHex(livery.frameAccentHex);
+      } else if (isCable) {
+        cloned.color.setHex(livery.cableHex);
+      } else if (isSaddle) {
+        cloned.color.setHex(livery.saddleHex);
+      } else if (isHair) {
+        cloned.color.setHex(livery.hairHex);
+      } else if (isShoes) {
+        cloned.color.setHex(livery.shoeTintHex);
+      } else if (isBody && cloned.map && livery.jerseyHueShiftDeg !== 0) {
+        if (recoloredBodyTex === undefined) {
+          recoloredBodyTex = createRecoloredCanvasTexture(
+            cloned.map,
+            {
+              hueShiftDeg: livery.jerseyHueShiftDeg,
+              satScale: 1.06,
+              lightShift: 0
+            },
+            512,
+            true
+          );
+        }
+        if (recoloredBodyTex) {
+          cloned.map = recoloredBodyTex;
+        }
+      }
+      cloned.needsUpdate = true;
+    }
+
+    matCache.set(srcMat, cloned);
+    return cloned;
+  });
+
+  return {
+    variant: livery.id,
+    scene: variantRoot,
+    animations
+  };
+}
+
+/**
+ * Loads animated bicycle traffic GLBs (`xehoa_dapxe.glb` & `rider_male_bike.glb`),
+ * grounds their wheels at y = 0, faces -Z, preserves their skeletal pedaling clips,
+ * and expands them into colorful Hanoi variants & patterned outfits interleaved together.
+ */
+export async function loadBicycleTrafficTemplates(): Promise<AnimatedTrafficTemplate[]> {
+  const gltfLoader = getSharedTrafficGltfLoader();
+  const perFileGroups: AnimatedTrafficTemplate[][] = [];
+
+  const results = await Promise.allSettled(
+    BICYCLE_MODEL_PATHS.map(async (modelPath) => {
+      const variantName = getVariantNameFromPath(modelPath);
+      const gltf = await gltfLoader.loadAsync(modelPath);
+      const isXeHoa = variantName.toLowerCase().includes('xehoa');
+
+      const baseRoot = new THREE.Group();
+      baseRoot.name = `Bicycle_${variantName}_Base`;
+      normalizeAnimatedBicycle(
+        gltf.scene,
+        isXeHoa ? 0 : Math.PI,
+        isXeHoa ? 2.15 : 1.88
+      );
+      baseRoot.userData.isGltfBicycle = true;
+      baseRoot.add(gltf.scene);
+
+      if (isXeHoa) {
+        return XEHOA_LIVERIES.map((livery) =>
+          createXeHoaLiveryVariant(baseRoot, gltf.animations, livery)
+        );
+      }
+      return BICYCLE_RIDER_LIVERIES.map((livery) =>
+        createBicycleRiderLiveryVariant(baseRoot, gltf.animations, livery)
+      );
+    })
+  );
+
+  results.forEach((res, idx) => {
+    if (res.status === 'fulfilled') {
+      perFileGroups.push(res.value);
+    } else {
+      console.warn(
+        `[taxiLoader] Failed to load ${BICYCLE_MODEL_PATHS[idx]}:`,
+        res.reason
+      );
+    }
+  });
+
+  // Interleave Xe Hoa & Male Cyclist variants so traffic cycles naturally between both silhouettes
+  const interleaved: AnimatedTrafficTemplate[] = [];
+  const maxLen = perFileGroups.reduce((m, g) => Math.max(m, g.length), 0);
+  for (let i = 0; i < maxLen; i++) {
+    for (const group of perFileGroups) {
+      if (i < group.length) {
+        interleaved.push(group[i]);
+      }
+    }
+  }
+  return interleaved;
 }

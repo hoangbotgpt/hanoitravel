@@ -11,7 +11,11 @@ import {
 import { formatVND } from '../core/economy.ts';
 import type { CrashPhase } from '../core/crashSequence.ts';
 import type { GameScreen, GameSessionState } from '../core/gameState.ts';
-import { createDefaultProfile, type PlayerProfile } from '../core/profileStore.ts';
+import {
+  SHOP_CATALOG,
+  createDefaultProfile,
+  type PlayerProfile
+} from '../core/profileStore.ts';
 import { getRoadCenterX } from '../core/roadMath.ts';
 import {
   getStageRouteFeatures,
@@ -50,6 +54,7 @@ export interface HudCallbacks {
   onCloseShop?: () => void;
   onPurchaseBike?: (bikeId: BikeId, priceVnd: number) => boolean;
   onTestRideBike?: (bikeId: BikeId) => void;
+  onOpenShopFromTestRide?: () => void;
 }
 
 export interface HudFrameView {
@@ -199,7 +204,14 @@ export class HudController {
 
   private readonly showroomBikeName: HTMLElement;
   private readonly showroomBikeDesc: HTMLElement;
-  private readonly bikeCards: NodeListOf<HTMLButtonElement>;
+  private readonly btnStart: HTMLButtonElement;
+  private readonly bikeCarousel: HTMLElement;
+  private readonly bikeCarouselViewport: HTMLElement;
+  private readonly bikeCarouselTrack: HTMLElement;
+  private readonly bikeCarouselCounter: HTMLElement;
+  private readonly bikeCarouselDots: HTMLElement;
+  private readonly btnBikePrev: HTMLButtonElement;
+  private readonly btnBikeNext: HTMLButtonElement;
   private readonly diffCards: NodeListOf<HTMLButtonElement>;
 
   // In-game HUD elements
@@ -207,6 +219,7 @@ export class HudController {
   private readonly walletDelta: HTMLElement;
   private readonly comboBadge: HTMLElement;
   private readonly finePill: HTMLElement;
+  private readonly testRideBadge: HTMLElement;
   private readonly invulnBadge: HTMLElement;
   private readonly stageBadge: HTMLElement;
   private readonly stageName: HTMLElement;
@@ -228,6 +241,7 @@ export class HudController {
   private readonly pausedStageDesc: HTMLElement;
   private readonly btnRestartPaused: HTMLButtonElement;
   private readonly btnMenuPaused: HTMLButtonElement;
+  private readonly btnNextStage: HTMLButtonElement;
   private readonly clearStars: HTMLElement;
   private readonly clearRankBadge: HTMLElement;
   private readonly clearTitle: HTMLElement;
@@ -249,8 +263,15 @@ export class HudController {
   private readonly victoryTime: HTMLElement;
   private readonly victoryWallet: HTMLElement;
   private readonly victoryFinesLedger: HTMLElement;
+  private readonly testOverDesc: HTMLElement;
+  private readonly testOverBike: HTMLElement;
+  private readonly testOverDistance: HTMLElement;
+  private readonly testOverPrice: HTMLElement;
+  private readonly testOverWallet: HTMLElement;
 
   private careerProfile: PlayerProfile = createDefaultProfile();
+  private activeBikeIndex = 0;
+  private currentSlideBikeId: BikeId = 'honda';
   private deltaTimerId: number | null = null;
   private damageTimerId: number | null = null;
   private cameraFlashTimerId: number | null = null;
@@ -268,6 +289,8 @@ export class HudController {
   private lastCareerWallet = -1;
   private lastBraking = false;
   private lastFineCount = -1;
+  private lastTestRideText = '';
+  private lastTestRideLevel = '';
   private lastSpeedLimit = -1;
   private lastOverspeed = false;
   private lastRearThreatText = '';
@@ -286,7 +309,8 @@ export class HudController {
       paused: getRequiredEl('screen-paused'),
       stage_clear: getRequiredEl('screen-stage-clear'),
       game_over: getRequiredEl('screen-game-over'),
-      victory: getRequiredEl('screen-victory')
+      victory: getRequiredEl('screen-victory'),
+      test_ride_over: getRequiredEl('screen-test-ride-over')
     };
 
     this.damageVignette = getRequiredEl('hud-damage-vignette');
@@ -330,13 +354,21 @@ export class HudController {
 
     this.showroomBikeName = getRequiredEl('showroom-bike-name');
     this.showroomBikeDesc = getRequiredEl('showroom-bike-desc');
-    this.bikeCards = document.querySelectorAll<HTMLButtonElement>('[data-bike]');
+    this.btnStart = getRequiredEl<HTMLButtonElement>('btn-start');
+    this.bikeCarousel = getRequiredEl('bike-carousel');
+    this.bikeCarouselViewport = getRequiredEl('bike-carousel-viewport');
+    this.bikeCarouselTrack = getRequiredEl('bike-carousel-track');
+    this.bikeCarouselCounter = getRequiredEl('bike-carousel-counter');
+    this.bikeCarouselDots = getRequiredEl('bike-carousel-dots');
+    this.btnBikePrev = getRequiredEl<HTMLButtonElement>('btn-bike-prev');
+    this.btnBikeNext = getRequiredEl<HTMLButtonElement>('btn-bike-next');
     this.diffCards = document.querySelectorAll<HTMLButtonElement>('[data-difficulty]');
 
     this.walletValue = getRequiredEl('hud-wallet-value');
     this.walletDelta = getRequiredEl('hud-wallet-delta');
     this.comboBadge = getRequiredEl('hud-combo-badge');
     this.finePill = getRequiredEl('hud-fine-pill');
+    this.testRideBadge = getRequiredEl('hud-test-ride-badge');
     this.invulnBadge = getRequiredEl('hud-invuln-badge');
     this.stageBadge = getRequiredEl('hud-stage-badge');
     this.stageName = getRequiredEl('hud-stage-name');
@@ -357,6 +389,7 @@ export class HudController {
     this.pausedStageDesc = getRequiredEl('paused-stage-desc');
     this.btnRestartPaused = getRequiredEl<HTMLButtonElement>('btn-restart-paused');
     this.btnMenuPaused = getRequiredEl<HTMLButtonElement>('btn-menu-paused');
+    this.btnNextStage = getRequiredEl<HTMLButtonElement>('btn-next-stage');
     this.clearStars = getRequiredEl('clear-stars');
     this.clearRankBadge = getRequiredEl('clear-rank-badge');
     this.clearTitle = getRequiredEl('clear-title');
@@ -378,72 +411,207 @@ export class HudController {
     this.victoryTime = getRequiredEl('victory-time');
     this.victoryWallet = getRequiredEl('victory-wallet');
     this.victoryFinesLedger = getRequiredEl('victory-fines-ledger');
+    this.testOverDesc = getRequiredEl('test-over-desc');
+    this.testOverBike = getRequiredEl('test-over-bike');
+    this.testOverDistance = getRequiredEl('test-over-distance');
+    this.testOverPrice = getRequiredEl('test-over-price');
+    this.testOverWallet = getRequiredEl('test-over-wallet');
 
-    this.populateBikeStats();
+    this.renderBikeCarousel();
     this.bindEvents();
   }
 
-  private populateBikeStats(): void {
-    const hondaAccel10 = Math.round((BIKES.honda.accel / 45) * 100) / 10;
-    const vinfastAccel10 = Math.round((BIKES.vinfast.accel / 45) * 100) / 10;
-    const hondaHand10 = Math.round((BIKES.honda.handling / 16) * 100) / 10;
-    const vinfastHand10 = Math.round((BIKES.vinfast.handling / 16) * 100) / 10;
+  private getBikeIds(): BikeId[] {
+    return Object.keys(BIKES) as BikeId[];
+  }
 
-    (['honda', 'vinfast'] as const).forEach((bikeId) => {
-      const container = document.getElementById(`stats-${bikeId}`);
-      if (!container) return;
-      const spec = BIKES[bikeId];
-      const accel10 = bikeId === 'honda' ? hondaAccel10 : vinfastAccel10;
-      const hand10 = bikeId === 'honda' ? hondaHand10 : vinfastHand10;
+  private isBikeOwned(bikeId: BikeId): boolean {
+    return this.careerProfile.ownedBikes.includes(bikeId);
+  }
 
-      const isFaster =
-        bikeId === 'vinfast' && BIKES.vinfast.displayMaxKmh > BIKES.honda.displayMaxKmh;
-      const isQuicker = bikeId === 'vinfast' && vinfastAccel10 > hondaAccel10;
-      const isMoreAgile = bikeId === 'honda' && hondaHand10 > vinfastHand10;
+  private renderBikeCarousel(): void {
+    const bikeIds = this.getBikeIds();
+    this.bikeCarouselTrack.innerHTML = bikeIds
+      .map((bikeId) => {
+        const spec = BIKES[bikeId];
+        const shopItem = SHOP_CATALOG.find((item) => item.id === bikeId);
+        const owned = this.isBikeOwned(bikeId);
+        const engineLabel =
+          bikeId === 'suzuki_gsxs'
+            ? 'Naked Sport · 4 Kỳ'
+            : spec.engineProfile === 'two_stroke'
+              ? '2 Thì · 120cc'
+              : spec.engineProfile === 'electric'
+                ? 'Xe điện'
+                : 'Linh hoạt';
+        const engineBadgeClass =
+          bikeId === 'suzuki_gsxs'
+            ? ''
+            : spec.engineProfile === 'two_stroke'
+              ? 'two-stroke'
+              : spec.engineProfile === 'electric'
+                ? 'teal'
+                : '';
 
-      const rows = [
-        {
-          label: 'Tốc độ',
-          pct: Math.round((spec.displayMaxKmh / 85) * 100),
-          num: `${spec.displayMaxKmh} km/h`,
-          edge: isFaster
-        },
-        {
-          label: 'Gia tốc',
-          pct: Math.round(accel10 * 10),
-          num: `${formatDecimalComma(accel10)}/10`,
-          edge: isQuicker
-        },
-        {
-          label: 'Linh hoạt',
-          pct: Math.round(hand10 * 10),
-          num: `${formatDecimalComma(hand10)}/10`,
-          edge: isMoreAgile
-        }
-      ];
+        const priceVnd = shopItem?.priceVnd ?? 0;
+        const ownershipChip = owned
+          ? '<span class="bike-ownership-pill owned">Đã sở hữu</span>'
+          : `<span class="bike-ownership-pill unowned">Chưa mua · ${formatVND(priceVnd)}</span>`;
+        const trialNote = owned
+          ? ''
+          : '<div class="bike-trial-note">Chạy thử tối đa 01:00 · Mua trong Cửa hàng để chạy không giới hạn</div>';
 
-      container.innerHTML = rows
-        .map(
-          (row) => `
-          <div class="stat-row">
-            <span class="stat-label">${row.label}</span>
-            <div class="stat-track"><div class="stat-fill" style="width:${Math.min(100, row.pct)}%"></div></div>
-            <span class="stat-num">${row.num}${row.edge ? '<span class="stat-edge" aria-label="Nhỉnh hơn">▲</span>' : ''}</span>
-          </div>`
-        )
-        .join('');
+        const accel10 = Math.min(10, Math.round((spec.accel / 45) * 100) / 10);
+        const hand10 = Math.min(10, Math.round((spec.handling / 16) * 100) / 10);
+        const speedPct = Math.min(100, Math.round((spec.displayMaxKmh / 110) * 100));
+        const accelPct = Math.min(100, Math.round(accel10 * 10));
+        const handPct = Math.min(100, Math.round(hand10 * 10));
+
+        return `
+          <article
+            class="bike-card bike-slide${bikeId === this.currentSlideBikeId ? ' active' : ''}"
+            data-bike="${escapeHtml(bikeId)}"
+            id="select-bike-${escapeHtml(bikeId)}"
+          >
+            <div class="bike-slide-head">
+              <span class="bike-name">${escapeHtml(spec.name)}</span>
+              <div class="bike-slide-badges">
+                <span class="bike-badge${engineBadgeClass ? ` ${engineBadgeClass}` : ''}">${engineLabel}</span>
+                ${ownershipChip}
+              </div>
+            </div>
+            <p class="bike-tagline">${escapeHtml(spec.tagline)}</p>
+            ${trialNote}
+            <div class="stat-rows" id="stats-${escapeHtml(bikeId)}">
+              <div class="stat-row">
+                <span class="stat-label">Tốc độ</span>
+                <div class="stat-track"><div class="stat-fill" style="width:${speedPct}%"></div></div>
+                <span class="stat-num">${spec.displayMaxKmh} km/h</span>
+              </div>
+              <div class="stat-row">
+                <span class="stat-label">Gia tốc</span>
+                <div class="stat-track"><div class="stat-fill" style="width:${accelPct}%"></div></div>
+                <span class="stat-num">${formatDecimalComma(accel10)}/10</span>
+              </div>
+              <div class="stat-row">
+                <span class="stat-label">Linh hoạt</span>
+                <div class="stat-track"><div class="stat-fill" style="width:${handPct}%"></div></div>
+                <span class="stat-num">${formatDecimalComma(hand10)}/10</span>
+              </div>
+            </div>
+          </article>`;
+      })
+      .join('');
+
+    this.bikeCarouselDots.innerHTML = bikeIds
+      .map(
+        (bikeId, idx) => `
+          <button
+            type="button"
+            class="bike-dot${idx === this.activeBikeIndex ? ' active' : ''}"
+            data-bike-index="${idx}"
+            role="tab"
+            aria-selected="${idx === this.activeBikeIndex}"
+            aria-label="${escapeHtml(BIKES[bikeId].name)}"
+            title="${escapeHtml(BIKES[bikeId].name)}"
+          ></button>`
+      )
+      .join('');
+
+    this.applyCarouselVisualState();
+  }
+
+  private applyCarouselVisualState(): void {
+    const bikeIds = this.getBikeIds();
+    const total = Math.max(1, bikeIds.length);
+    const idx = Math.max(0, Math.min(total - 1, this.activeBikeIndex));
+    this.activeBikeIndex = idx;
+    const bikeId = bikeIds[idx] ?? 'honda';
+    this.currentSlideBikeId = bikeId;
+
+    this.bikeCarouselTrack.style.transform = `translateX(-${idx * 100}%)`;
+    this.bikeCarouselCounter.textContent = `${idx + 1} / ${total}`;
+
+    const slides = this.bikeCarouselTrack.querySelectorAll<HTMLElement>('[data-bike]');
+    slides.forEach((slide) => {
+      slide.classList.toggle('active', slide.dataset.bike === bikeId);
     });
+
+    const dots = this.bikeCarouselDots.querySelectorAll<HTMLButtonElement>('[data-bike-index]');
+    dots.forEach((dot) => {
+      const active = Number(dot.dataset.bikeIndex) === idx;
+      dot.classList.toggle('active', active);
+      dot.setAttribute('aria-selected', String(active));
+    });
+
+    const spec = BIKES[bikeId];
+    this.showroomBikeName.textContent = spec.name;
+    this.showroomBikeDesc.textContent = spec.tagline;
+    this.btnStart.textContent = this.isBikeOwned(bikeId)
+      ? 'BẮT ĐẦU GIAO HÀNG'
+      : 'CHẠY THỬ (1 PHÚT)';
+  }
+
+  private goToBikeIndex(targetIndex: number, notify = true): void {
+    const bikeIds = this.getBikeIds();
+    if (bikeIds.length === 0) return;
+    const total = bikeIds.length;
+    const wrapped = ((targetIndex % total) + total) % total;
+    this.activeBikeIndex = wrapped;
+    this.applyCarouselVisualState();
+
+    if (notify) {
+      const bikeId = bikeIds[wrapped];
+      if (this.isBikeOwned(bikeId)) {
+        this.callbacks.onSelectBike(bikeId);
+      } else {
+        this.callbacks.onTestRideBike?.(bikeId);
+      }
+    }
   }
 
   private bindEvents(): void {
-    this.bikeCards.forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const bikeId = btn.dataset.bike as BikeId | undefined;
-        if (bikeId) {
-          this.setSelectedBike(bikeId);
-          this.callbacks.onSelectBike(bikeId);
-        }
-      });
+    this.btnBikePrev.addEventListener('click', () => {
+      this.goToBikeIndex(this.activeBikeIndex - 1, true);
+    });
+    this.btnBikeNext.addEventListener('click', () => {
+      this.goToBikeIndex(this.activeBikeIndex + 1, true);
+    });
+
+    this.bikeCarouselDots.addEventListener('click', (e) => {
+      const target = e.target as HTMLElement | null;
+      const dot = target?.closest<HTMLButtonElement>('[data-bike-index]');
+      if (!dot) return;
+      const idx = Number(dot.dataset.bikeIndex);
+      if (Number.isInteger(idx)) {
+        this.goToBikeIndex(idx, true);
+      }
+    });
+
+    this.bikeCarousel.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        this.goToBikeIndex(this.activeBikeIndex - 1, true);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        this.goToBikeIndex(this.activeBikeIndex + 1, true);
+      }
+    });
+
+    let swipeStartX: number | null = null;
+    this.bikeCarouselViewport.addEventListener('pointerdown', (e) => {
+      swipeStartX = e.clientX;
+    });
+    this.bikeCarouselViewport.addEventListener('pointerup', (e) => {
+      if (swipeStartX === null) return;
+      const deltaX = e.clientX - swipeStartX;
+      swipeStartX = null;
+      if (Math.abs(deltaX) >= 36) {
+        this.goToBikeIndex(this.activeBikeIndex + (deltaX < 0 ? 1 : -1), true);
+      }
+    });
+    this.bikeCarouselViewport.addEventListener('pointercancel', () => {
+      swipeStartX = null;
     });
 
     this.diffCards.forEach((btn) => {
@@ -463,7 +631,7 @@ export class HudController {
       this.stageSelect.blur();
     });
 
-    getRequiredEl('btn-start').addEventListener('click', () => {
+    this.btnStart.addEventListener('click', () => {
       this.callbacks.onStartGame();
     });
 
@@ -478,7 +646,7 @@ export class HudController {
     getRequiredEl('btn-resume').addEventListener('click', () => {
       this.callbacks.onTogglePause();
     });
-    getRequiredEl('btn-next-stage').addEventListener('click', () => {
+    this.btnNextStage.addEventListener('click', () => {
       this.callbacks.onNextStage();
     });
 
@@ -500,6 +668,21 @@ export class HudController {
       this.callbacks.onReturnToMenu();
     });
     getRequiredEl('btn-menu-victory').addEventListener('click', () => {
+      this.callbacks.onReturnToMenu();
+    });
+
+    getRequiredEl('btn-test-over-shop').addEventListener('click', () => {
+      if (this.callbacks.onOpenShopFromTestRide) {
+        this.callbacks.onOpenShopFromTestRide();
+      } else {
+        this.callbacks.onReturnToMenu();
+        this.setShopOpen(true);
+      }
+    });
+    getRequiredEl('btn-test-over-retry').addEventListener('click', () => {
+      this.callbacks.onRestart();
+    });
+    getRequiredEl('btn-test-over-menu').addEventListener('click', () => {
       this.callbacks.onReturnToMenu();
     });
 
@@ -598,6 +781,7 @@ export class HudController {
     this.lastCareerWallet = profile.careerWallet;
     this.menuCareerWalletValue.textContent = formatVND(profile.careerWallet);
     this.shopModal.setProfile(profile);
+    this.renderBikeCarousel();
   }
 
   public isShopOpen(): boolean {
@@ -623,14 +807,15 @@ export class HudController {
   }
 
   public setSelectedBike(bikeId: BikeId): void {
-    this.bikeCards.forEach((btn) => {
-      const active = btn.dataset.bike === bikeId;
-      btn.classList.toggle('active', active);
-      btn.setAttribute('aria-pressed', String(active));
-    });
-    this.showroomBikeName.textContent = BIKES[bikeId].name;
-    this.showroomBikeDesc.textContent = BIKES[bikeId].tagline;
-    if (this.careerProfile.selectedBikeId !== bikeId) {
+    const bikeIds = this.getBikeIds();
+    const idx = bikeIds.indexOf(bikeId);
+    if (idx >= 0) {
+      this.activeBikeIndex = idx;
+    }
+    this.currentSlideBikeId = bikeId;
+    this.applyCarouselVisualState();
+
+    if (this.isBikeOwned(bikeId) && this.careerProfile.selectedBikeId !== bikeId) {
       this.careerProfile = { ...this.careerProfile, selectedBikeId: bikeId };
       this.shopModal.setProfile(this.careerProfile);
     }
@@ -678,6 +863,21 @@ export class HudController {
       this.cameraFlash.classList.remove('active');
       this.cameraFlashTimerId = null;
     }, 60);
+  }
+
+  public showInfoToast(message: string): void {
+    while (this.toastStack.children.length >= 2) {
+      this.toastStack.firstElementChild?.remove();
+    }
+
+    const toast = document.createElement('div');
+    toast.className = 'violation-toast';
+    toast.textContent = message;
+    this.toastStack.appendChild(toast);
+
+    window.setTimeout(() => {
+      toast.remove();
+    }, 2600);
   }
 
   public showViolationToast(violation: RecordedViolation): void {
@@ -1008,7 +1208,9 @@ export class HudController {
         careerWallet: view.careerWallet,
         totalDeliveries:
           view.totalDeliveries ?? this.careerProfile.totalDeliveries,
-        selectedBikeId: state.bikeId
+        selectedBikeId: this.isBikeOwned(state.bikeId)
+          ? state.bikeId
+          : this.careerProfile.selectedBikeId
       });
     }
 
@@ -1097,6 +1299,39 @@ export class HudController {
       this.rearAlert.classList.toggle('reckless', rearReckless);
       if (rearText) {
         this.rearAlert.textContent = rearText;
+      }
+    }
+
+    // Test ride 1-minute countdown badge
+    const isTestRideActive =
+      state.isTestRide && (state.screen === 'playing' || state.screen === 'paused');
+    const remSec = Math.max(0, Math.ceil(state.testRideRemainingSeconds));
+    const testRideText = isTestRideActive
+      ? `⏱ Chạy thử · ${formatDuration(remSec)}`
+      : '';
+    const testRideLevel = !isTestRideActive
+      ? ''
+      : remSec <= 10
+        ? 'danger'
+        : remSec <= 15
+          ? 'warning'
+          : '';
+    if (
+      testRideText !== this.lastTestRideText ||
+      testRideLevel !== this.lastTestRideLevel ||
+      screenChanged
+    ) {
+      this.lastTestRideText = testRideText;
+      this.lastTestRideLevel = testRideLevel;
+      this.testRideBadge.classList.remove('warning', 'danger');
+      if (isTestRideActive) {
+        this.testRideBadge.textContent = testRideText;
+        if (testRideLevel) {
+          this.testRideBadge.classList.add(testRideLevel);
+        }
+        this.testRideBadge.classList.remove('hidden');
+      } else {
+        this.testRideBadge.classList.add('hidden');
       }
     }
 
@@ -1265,7 +1500,12 @@ export class HudController {
             ? `ĐÃ TRỪ ${fineCountClear} LỖI PHẠT NGUỘI`
             : 'GIAO HÀNG ĐÚNG HẸN';
       this.clearTitle.textContent = `QUA CHẶNG ${stage.id}/${STAGES.length}!`;
-      this.clearSubtitle.textContent = `Bài ${stage.codeLabel} · Đã tới ${stage.toLabel}`;
+      this.clearSubtitle.textContent = state.isTestRide
+        ? `Chạy thử tại ${stage.toLabel} (không cộng Ví tích lũy)`
+        : `Bài ${stage.codeLabel} · Đã tới ${stage.toLabel}`;
+      this.btnNextStage.textContent = state.isTestRide
+        ? `TIẾP TỤC CHẠY THỬ (${formatDuration(Math.ceil(state.testRideRemainingSeconds))})`
+        : 'TIẾP TỤC CHẶNG TIẾP THEO';
       this.animateStageClearNumbers(
         base,
         state.wallet,
@@ -1316,6 +1556,16 @@ export class HudController {
       this.victoryTime.textContent = formatDuration(state.totalRunTime);
       this.victoryWallet.textContent = formatVND(state.wallet);
       renderColdFinesLedger(this.victoryFinesLedger, settlement);
+    }
+
+    if (screenChanged && state.screen === 'test_ride_over') {
+      const shopItem = SHOP_CATALOG.find((item) => item.id === state.bikeId);
+      const priceVnd = shopItem?.priceVnd ?? 0;
+      this.testOverDesc.textContent = `Bạn đã trải nghiệm 1 phút chạy thử ${bike.name}. Mở Cửa hàng xe để sở hữu vĩnh viễn và tích lũy tiền công!`;
+      this.testOverBike.textContent = bike.name;
+      this.testOverDistance.textContent = `${formatMeters(state.distance)} m (${stage.shortName})`;
+      this.testOverPrice.textContent = formatVND(priceVnd);
+      this.testOverWallet.textContent = formatVND(this.careerProfile.careerWallet);
     }
   }
 

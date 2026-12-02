@@ -1,3 +1,8 @@
+import {
+  buildSeamlessLoopSamples,
+  findSteadiestRevWindow
+} from '../core/rgvAudioPrep.ts';
+
 /**
  * Procedural Web Audio API soundscape for Hanoi Shipper 3D Retro (Ver 2.0).
  * Zero external audio assets — synthesizes ~82 BPM Lo-fi chill chord loop,
@@ -21,6 +26,7 @@ export interface EngineTelemetry {
 
 export interface EngineUpdateOptions {
   isBraking?: boolean;
+  isAccelerating?: boolean;
   speed?: number;
 }
 
@@ -142,7 +148,11 @@ export class AudioManager {
   private rgvIdleGain: GainNode | null = null;
   private rgvRevSrc: AudioBufferSourceNode | null = null;
   private rgvRevGain: GainNode | null = null;
+  private rgvBandpass: BiquadFilterNode | null = null;
   private rgvLowpass: BiquadFilterNode | null = null;
+
+  private lastTwoStrokeGear = 1;
+  private gearShiftDipUntil = 0;
 
   private engineProfile: EngineProfile = 'gasoline';
   private lastTelemetry: EngineTelemetry = {
@@ -219,20 +229,50 @@ export class AudioManager {
       .catch(() => undefined);
   }
 
+  private createMonoLoopBuffer(ctx: AudioContext, samples: Float32Array): AudioBuffer {
+    const sampleRate = this.rgvBuffer?.sampleRate ?? ctx.sampleRate;
+    const buf = ctx.createBuffer(1, Math.max(1, samples.length), sampleRate);
+    if (samples.length > 0) {
+      buf.getChannelData(0).set(samples);
+    }
+    return buf;
+  }
+
   private initRgvSampleNodes(ctx: AudioContext): void {
     if (!this.rgvBuffer || !this.sfxGain || this.rgvIdleSrc) return;
 
     const dur = Math.max(2, this.rgvBuffer.duration);
-    const idleStart = Math.min(0.25, dur * 0.05);
-    const idleEnd = Math.max(idleStart + 0.5, Math.min(5.45, dur - 0.1));
-    const revStart = Math.min(19.6, dur * 0.45);
-    const revEnd = Math.max(revStart + 0.5, Math.min(25.4, dur - 0.1));
+    const sr = this.rgvBuffer.sampleRate;
+    const ch0 = this.rgvBuffer.getChannelData(0);
+
+    const idleEndSec = Math.min(4.65, dur - 0.2);
+    const idleSamples = buildSeamlessLoopSamples(ch0, sr, 0.35, idleEndSec, 0.18, 0.20);
+    const idleLoopBuf = this.createMonoLoopBuffer(ctx, idleSamples);
+
+    const searchStart = Math.min(5.8, dur * 0.2);
+    const searchEnd = Math.max(searchStart + 0.5, dur - 2.2);
+    const revWin = findSteadiestRevWindow(ch0, sr, searchStart, searchEnd, 0.36, 0.04);
+    const revSamples = buildSeamlessLoopSamples(
+      ch0,
+      sr,
+      revWin.startSec,
+      revWin.endSec,
+      0.09,
+      0.22
+    );
+    const revLoopBuf = this.createMonoLoopBuffer(ctx, revSamples);
 
     this.rgvLowpass = ctx.createBiquadFilter();
     this.rgvLowpass.type = 'lowpass';
-    this.rgvLowpass.frequency.value = 4500;
+    this.rgvLowpass.frequency.value = 4200;
     this.rgvLowpass.Q.value = 0.7;
     this.rgvLowpass.connect(this.sfxGain);
+
+    this.rgvBandpass = ctx.createBiquadFilter();
+    this.rgvBandpass.type = 'peaking';
+    this.rgvBandpass.frequency.value = 1350;
+    this.rgvBandpass.Q.value = 1.1;
+    this.rgvBandpass.gain.value = 3.0;
 
     this.rgvIdleGain = ctx.createGain();
     this.rgvIdleGain.gain.value = 0;
@@ -242,21 +282,19 @@ export class AudioManager {
     this.rgvRevGain.gain.value = 0;
     this.rgvRevGain.connect(this.rgvLowpass);
 
+    this.rgvBandpass.connect(this.rgvRevGain);
+
     this.rgvIdleSrc = ctx.createBufferSource();
-    this.rgvIdleSrc.buffer = this.rgvBuffer;
+    this.rgvIdleSrc.buffer = idleLoopBuf;
     this.rgvIdleSrc.loop = true;
-    this.rgvIdleSrc.loopStart = idleStart;
-    this.rgvIdleSrc.loopEnd = idleEnd;
     this.rgvIdleSrc.connect(this.rgvIdleGain);
-    this.rgvIdleSrc.start(0, idleStart);
+    this.rgvIdleSrc.start(0);
 
     this.rgvRevSrc = ctx.createBufferSource();
-    this.rgvRevSrc.buffer = this.rgvBuffer;
+    this.rgvRevSrc.buffer = revLoopBuf;
     this.rgvRevSrc.loop = true;
-    this.rgvRevSrc.loopStart = revStart;
-    this.rgvRevSrc.loopEnd = revEnd;
-    this.rgvRevSrc.connect(this.rgvRevGain);
-    this.rgvRevSrc.start(0, revStart);
+    this.rgvRevSrc.connect(this.rgvBandpass);
+    this.rgvRevSrc.start(0);
   }
 
   public hasRgvAudioSample(): boolean {
@@ -799,6 +837,24 @@ export class AudioManager {
       this.elecGain.gain.setTargetAtTime(0, now, 0.04);
       this.elecRegenGain.gain.setTargetAtTime(0, now, 0.04);
 
+      if (!isStopped && gear > this.lastTwoStrokeGear) {
+        this.gearShiftDipUntil = now + 0.065;
+      }
+      this.lastTwoStrokeGear = isStopped ? 1 : gear;
+
+      const shiftDip = now < this.gearShiftDipUntil ? 0.58 : 1.0;
+      const isAccel = Boolean(options?.isAccelerating) && !isBraking && !isStopped;
+
+      // Always keep procedural 2-stroke expansion-chamber pitch tracked cleanly across gears 1..6
+      this.twoOsc.frequency.setTargetAtTime(twoFreq, now, 0.032);
+      this.twoHarmOsc.frequency.setTargetAtTime(twoFreq * 2.0, now, 0.032);
+      this.twoIdleLfo.frequency.setTargetAtTime(isStopped ? 14.5 : 22 + ratio * 16, now, 0.05);
+      this.twoIdleLfoGain.gain.setTargetAtTime(isStopped ? 140 : 45, now, 0.05);
+      const chamberFreq = isStopped
+        ? 720
+        : (isBraking ? 740 : isAccel ? 980 : 840) + ratio * 1270;
+      this.twoBandpass.frequency.setTargetAtTime(chamberFreq, now, 0.04);
+
       if (
         this.rgvBuffer &&
         this.rgvIdleSrc &&
@@ -807,32 +863,39 @@ export class AudioManager {
         this.rgvRevGain &&
         this.rgvLowpass
       ) {
-        this.twoGain.gain.setTargetAtTime(0, now, 0.03);
-        const revMix = isStopped ? 0 : Math.min(1, ratio / 0.28);
-        const idleTargetGain = isStopped ? 0.48 : (1 - revMix) * 0.42;
-        const revTargetGain = isStopped
-          ? 0
-          : (0.24 + revMix * 0.34) * (isBraking ? 0.72 : 1.0);
-        const revRate = Math.max(
-          0.72,
-          Math.min(1.38, 0.78 + ((twoFreq - 110) / 190) * 0.52)
-        );
-        const idleRate = isStopped ? 1.0 : 1.0 + ratio * 0.28;
-        const lpFreq = isStopped ? 3600 : (isBraking ? 2800 : 3400) + ratio * 3400;
+        if (isStopped) {
+          this.twoGain.gain.setTargetAtTime(0, now, 0.035);
+          this.rgvIdleSrc.playbackRate.setTargetAtTime(1.0, now, 0.045);
+          this.rgvIdleGain.gain.setTargetAtTime(0.38, now, 0.045);
+          this.rgvRevGain.gain.setTargetAtTime(0, now, 0.04);
+          this.rgvLowpass.frequency.setTargetAtTime(3400, now, 0.05);
+        } else {
+          const inGearNorm = Math.max(0, Math.min(1, (twoFreq - 110) / 185));
+          const revMix = Math.min(1, ratio / 0.26);
+          const overrunBoost = !isAccel || isBraking ? 0.16 : 0;
+          const idleTargetGain = Math.max(overrunBoost, (1 - revMix) * 0.34);
+          const idleRate = 1.0 + ratio * 0.42;
+          const revRate = Math.max(0.65, Math.min(1.55, 0.68 + inGearNorm * 0.84));
+          const revTargetGain =
+            (0.18 + revMix * 0.26) *
+            (isAccel ? 1.18 : isBraking ? 0.62 : 0.84) *
+            shiftDip;
+          const synthBlendGain =
+            (0.018 + revMix * 0.022) * (isAccel ? 1.15 : 0.7) * shiftDip;
+          const lpFreq =
+            (isAccel ? 4400 : isBraking ? 2200 : 3100) + ratio * 2400;
 
-        this.rgvIdleSrc.playbackRate.setTargetAtTime(idleRate, now, 0.045);
-        this.rgvRevSrc.playbackRate.setTargetAtTime(revRate, now, 0.04);
-        this.rgvLowpass.frequency.setTargetAtTime(lpFreq, now, 0.05);
-        this.rgvIdleGain.gain.setTargetAtTime(idleTargetGain, now, 0.05);
-        this.rgvRevGain.gain.setTargetAtTime(revTargetGain, now, 0.045);
+          this.rgvIdleSrc.playbackRate.setTargetAtTime(idleRate, now, 0.045);
+          this.rgvRevSrc.playbackRate.setTargetAtTime(revRate, now, 0.035);
+          this.rgvLowpass.frequency.setTargetAtTime(lpFreq, now, 0.045);
+          this.rgvIdleGain.gain.setTargetAtTime(idleTargetGain, now, 0.045);
+          this.rgvRevGain.gain.setTargetAtTime(revTargetGain, now, 0.04);
+          this.twoGain.gain.setTargetAtTime(synthBlendGain, now, 0.04);
+        }
       } else {
-        this.twoOsc.frequency.setTargetAtTime(twoFreq, now, 0.035);
-        this.twoHarmOsc.frequency.setTargetAtTime(twoFreq * 2.0, now, 0.035);
-        this.twoIdleLfo.frequency.setTargetAtTime(isStopped ? 14.5 : 22 + ratio * 16, now, 0.05);
-        this.twoIdleLfoGain.gain.setTargetAtTime(isStopped ? 140 : 45, now, 0.05);
-        const chamberFreq = isStopped ? 680 : (isBraking ? 740 : 880) + ratio * 1170;
-        this.twoBandpass.frequency.setTargetAtTime(chamberFreq, now, 0.04);
-        this.twoGain.gain.setTargetAtTime(estimatedGain, now, 0.045);
+        const fallbackGain =
+          estimatedGain * (isStopped ? 1.0 : isAccel ? 1.12 : isBraking ? 0.78 : 0.92) * shiftDip;
+        this.twoGain.gain.setTargetAtTime(fallbackGain, now, 0.045);
       }
     } else {
       this.gasGain.gain.setTargetAtTime(0, now, 0.04);
@@ -996,14 +1059,14 @@ export class AudioManager {
     if (this.engineProfile === 'two_stroke') {
       if (this.rgvBuffer) {
         const dur = this.rgvBuffer.duration;
-        const offset = Math.min(6.15, Math.max(0, dur - 1.2));
-        const playDur = Math.min(1.05, Math.max(0.25, dur - offset));
+        const offset = Math.min(6.0, Math.max(0, dur - 0.9));
+        const playDur = Math.min(0.72, Math.max(0.25, dur - offset));
         const src = ctx.createBufferSource();
         src.buffer = this.rgvBuffer;
         const gain = ctx.createGain();
         gain.gain.setValueAtTime(0.001, now);
-        gain.gain.linearRampToValueAtTime(0.42, now + 0.04);
-        gain.gain.setValueAtTime(0.38, now + Math.max(0.08, playDur - 0.16));
+        gain.gain.linearRampToValueAtTime(0.4, now + 0.04);
+        gain.gain.setValueAtTime(0.36, now + Math.max(0.08, playDur - 0.14));
         gain.gain.exponentialRampToValueAtTime(0.001, now + playDur);
         src.connect(gain);
         gain.connect(this.sfxGain);
@@ -1233,9 +1296,12 @@ export class AudioManager {
     this.rgvIdleGain = null;
     this.rgvRevSrc = null;
     this.rgvRevGain = null;
+    this.rgvBandpass = null;
     this.rgvLowpass = null;
     this.rgvBuffer = null;
     this.rgvLoadStarted = false;
+    this.lastTwoStrokeGear = 1;
+    this.gearShiftDipUntil = 0;
 
     if (this.ctx) {
       void this.ctx.close().catch(() => undefined);

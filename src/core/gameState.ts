@@ -12,13 +12,16 @@ import { getRoadProgress } from './roadMath.ts';
 import type { ColdFineSettlement, RecordedViolation } from './violations.ts';
 import { settleColdFinesAtFinish } from './violations.ts';
 
+export const TEST_RIDE_DURATION_SECONDS = 60;
+
 export type GameScreen =
   | 'menu'
   | 'playing'
   | 'paused'
   | 'stage_clear'
   | 'game_over'
-  | 'victory';
+  | 'victory'
+  | 'test_ride_over';
 
 export interface GameSessionState {
   screen: GameScreen;
@@ -40,6 +43,9 @@ export interface GameSessionState {
   lastColdFineSettlement: ColdFineSettlement | null;
   elapsedStageTime: number;
   totalRunTime: number;
+  isTestRide: boolean;
+  testRideRemainingSeconds: number;
+  testRideExpired: boolean;
 }
 
 export interface SessionCollisionOutcome {
@@ -67,7 +73,8 @@ export function resetSession(
   bikeId: BikeId,
   difficultyId: DifficultyId,
   initialScreen: GameScreen = 'playing',
-  initialStageId: StageId = 1
+  initialStageId: StageId = 1,
+  isTestRide = false
 ): GameSessionState {
   const stageIdx = Math.max(
     0,
@@ -95,7 +102,10 @@ export function resetSession(
     lastPerfectBonus: 0,
     lastColdFineSettlement: null,
     elapsedStageTime: 0,
-    totalRunTime: 0
+    totalRunTime: 0,
+    isTestRide,
+    testRideRemainingSeconds: isTestRide ? TEST_RIDE_DURATION_SECONDS : 0,
+    testRideExpired: false
   };
 }
 
@@ -107,7 +117,7 @@ export function createInitialGameState(
   difficultyId: DifficultyId = 'medium',
   initialStageId: StageId = 1
 ): GameSessionState {
-  return resetSession(bikeId, difficultyId, 'menu', initialStageId);
+  return resetSession(bikeId, difficultyId, 'menu', initialStageId, false);
 }
 
 export function getCurrentStageSpec(state: GameSessionState): StageSpec {
@@ -118,9 +128,10 @@ export function getCurrentStageSpec(state: GameSessionState): StageSpec {
 export function startNewGame(
   bikeId: BikeId,
   difficultyId: DifficultyId,
-  initialStageId: StageId = 1
+  initialStageId: StageId = 1,
+  isTestRide = false
 ): GameSessionState {
-  return resetSession(bikeId, difficultyId, 'playing', initialStageId);
+  return resetSession(bikeId, difficultyId, 'playing', initialStageId, isTestRide);
 }
 
 export function returnToMenu(state: GameSessionState): GameSessionState {
@@ -256,6 +267,36 @@ export function completeCurrentStage(
     settlement,
     bankrupt,
     isFinalStage
+  };
+}
+
+export function tickTestRideTimer(
+  state: GameSessionState,
+  dt: number
+): { state: GameSessionState; expiredNow: boolean } {
+  if (!state.isTestRide || state.screen !== 'playing') {
+    return { state, expiredNow: false };
+  }
+  const safeDt = Number.isFinite(dt) && dt > 0 ? dt : 0;
+  const nextRemaining = Math.max(0, state.testRideRemainingSeconds - safeDt);
+  if (nextRemaining <= 0) {
+    return {
+      state: {
+        ...state,
+        screen: 'test_ride_over',
+        speed: 0,
+        testRideRemainingSeconds: 0,
+        testRideExpired: true
+      },
+      expiredNow: true
+    };
+  }
+  return {
+    state: {
+      ...state,
+      testRideRemainingSeconds: nextRemaining
+    },
+    expiredNow: false
   };
 }
 

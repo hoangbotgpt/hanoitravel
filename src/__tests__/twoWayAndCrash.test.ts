@@ -217,6 +217,8 @@ describe('VF e34 Taxi per-stage 2-3 cap (trafficRules & TrafficSpawner)', () => 
       hasBusTemplate: () => true,
       hasTruckTemplate: () => true,
       hasHeavyTruckTemplate: () => true,
+      hasRecklessMotoTemplate: () => true,
+      hasPedestrianTemplates: () => true,
       dispose: () => {}
     }) as unknown as TrafficVisualPool;
 

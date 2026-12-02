@@ -1,5 +1,27 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
+import {
+  BICYCLE_MODEL_PATHS,
+  EXTRA_PEDESTRIAN_MODEL_PATHS,
+  MOTORBIKE_MODEL_PATHS,
+  PEDESTRIAN_MODEL_PATHS,
+  RECKLESS_MOTO_MODEL_PATHS
+} from '../config/gameConfig.ts';
+import type {
+  AnimatedTrafficTemplate,
+  PedestrianTemplate
+} from '../world/taxiLoader.ts';
+import {
+  BICYCLE_RIDER_LIVERIES,
+  RECKLESS_MOTO_LIVERIES,
+  SCOOTER_LIVERIES,
+  XEHOA_LIVERIES,
+  recolorBlueLiveryRgba,
+  recolorNeutralScooterRgba
+} from '../core/liveryRecolor.ts';
 import {
   SHOP_CATALOG,
   createDefaultProfile,
@@ -249,6 +271,347 @@ describe('Phase 2.0C Vehicles — Suzuki GSX-S Shop, Rig & Multi-GLB Traffic Poo
     }
 
     expect(sawHeavy745).toBe(true);
+    spawner.dispose();
+  });
+
+  it('ships optimized racing_boy_yamaha GLB and provides isolated warningBlinkers on GLB reckless_moto clones', () => {
+    const rootDir = fileURLToPath(new URL('../../', import.meta.url));
+    expect(RECKLESS_MOTO_MODEL_PATHS).toContain('/assets/traffic/bikes/racing_boy_yamaha.glb');
+
+    const glbPath = path.join(rootDir, 'public', 'assets', 'traffic', 'bikes', 'racing_boy_yamaha.glb');
+    expect(fs.existsSync(glbPath)).toBe(true);
+    expect(fs.statSync(glbPath).size).toBeLessThan(2.5 * 1024 * 1024);
+
+    const pool = new TrafficVisualPool();
+    const tpl = new THREE.Group();
+    tpl.userData.recklessMotoVariant = 'racing_boy_yamaha';
+    tpl.add(new THREE.Mesh(new THREE.BoxGeometry(0.65, 1.5, 2.2), new THREE.MeshStandardMaterial()));
+
+    pool.setRecklessMotoTemplates([tpl]);
+    expect(pool.hasRecklessMotoTemplate()).toBe(true);
+
+    const cloneA = pool.acquire('reckless_moto');
+    const cloneB = pool.acquire('reckless_moto');
+    expect(cloneA.userData.isGltfRecklessMoto).toBe(true);
+    expect(cloneB.userData.isGltfRecklessMoto).toBe(true);
+
+    const blinkersA = cloneA.userData.warningBlinkers as THREE.Object3D[];
+    const blinkersB = cloneB.userData.warningBlinkers as THREE.Object3D[];
+    expect(Array.isArray(blinkersA)).toBe(true);
+    expect(blinkersA.length).toBeGreaterThanOrEqual(4);
+    expect(blinkersA).not.toBe(blinkersB);
+
+    for (const b of blinkersA) b.visible = true;
+    for (const b of blinkersB) expect(b.visible).toBe(false);
+
+    const scene = new THREE.Scene();
+    const spawner = new TrafficSpawner(scene, pool);
+    spawner.setRecklessMotoTemplates([tpl]);
+    expect(spawner.getHeavyModelStats().hasRecklessMotoGltf).toBe(true);
+
+    spawner.dispose();
+  });
+
+  it('generates 6 distinct racing boy liveries via selective HSL recolor and cycles them FIFO in TrafficVisualPool', () => {
+    expect(RECKLESS_MOTO_LIVERIES.map((l) => l.id)).toEqual([
+      'yamaha_blue',
+      'crimson_red',
+      'kawasaki_lime',
+      'sunset_orange',
+      'petronas_cyan',
+      'stealth_violet'
+    ]);
+
+    // 4 test pixels: Yamaha Blue, Gold hardware, Dark Neutral, Bright White Decal
+    const src = new Uint8ClampedArray([
+      20, 75, 220, 255,   // pixel 0: Yamaha Blue (hue ~222deg)
+      225, 175, 35, 255,  // pixel 1: Gold caliper (hue ~44deg)
+      28, 28, 30, 255,    // pixel 2: Black tire
+      248, 248, 250, 255  // pixel 3: White decal
+    ]);
+
+    const crimsonBike = recolorBlueLiveryRgba(src, {
+      hueShiftDeg: 140,
+      satScale: 1.08,
+      lightShift: 0.02,
+      blueBandOnly: true
+    });
+    // Pixel 0 shifted from blue -> crimson red (R clearly dominant over B)
+    expect(crimsonBike[0]).toBeGreaterThan(180);
+    expect(crimsonBike[2]).toBeLessThan(80);
+    // Pixels 1..3 preserved untouched when blueBandOnly = true
+    expect(Array.from(crimsonBike.slice(4))).toEqual(Array.from(src.slice(4)));
+
+    const limeBike = recolorBlueLiveryRgba(src, {
+      hueShiftDeg: -112,
+      satScale: 1.12,
+      lightShift: 0.04,
+      blueBandOnly: true
+    });
+    // Pixel 0 shifted from blue -> lime green (G dominant)
+    expect(limeBike[1]).toBeGreaterThan(170);
+    expect(limeBike[1]).toBeGreaterThan(limeBike[2]);
+
+    // Pool prewarms & rotates FIFO cleanly across all 6 variants without immediate duplicate repeat
+    const pool = new TrafficVisualPool();
+    const variantTemplates = RECKLESS_MOTO_LIVERIES.map((livery) => {
+      const g = new THREE.Group();
+      g.userData.recklessMotoVariant = livery.id;
+      g.add(new THREE.Mesh(new THREE.BoxGeometry(0.65, 1.5, 2.2), new THREE.MeshStandardMaterial()));
+      return g;
+    });
+
+    pool.setRecklessMotoTemplates(variantTemplates);
+
+    const firstSix: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      const m = pool.acquire('reckless_moto');
+      firstSix.push(String(m.userData.recklessMotoVariant));
+    }
+    expect(new Set(firstSix).size).toBe(6);
+
+    // FIFO release pushes returned instance to the back so the next 5 acquires do not repeat it
+    const freshPool = new TrafficVisualPool();
+    freshPool.setRecklessMotoTemplates(variantTemplates);
+    const first = freshPool.acquire('reckless_moto');
+    const firstVariant = String(first.userData.recklessMotoVariant);
+    freshPool.release('reckless_moto', first);
+    const nextFive: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      nextFive.push(String(freshPool.acquire('reckless_moto').userData.recklessMotoVariant));
+    }
+    expect(new Set(nextFive).size).toBe(5);
+    expect(nextFive).not.toContain(firstVariant);
+
+    freshPool.dispose();
+    pool.dispose();
+  });
+
+  it('ships 5 optimized Walking pedestrian GLBs and drives independent Walk AnimationMixers for vendor, tourist & office_worker', () => {
+    const rootDir = fileURLToPath(new URL('../../', import.meta.url));
+    const allPaths = [...PEDESTRIAN_MODEL_PATHS, ...EXTRA_PEDESTRIAN_MODEL_PATHS];
+    expect(allPaths).toEqual([
+      '/assets/traffic/pedestrians/man1_walk.glb',
+      '/assets/traffic/pedestrians/woman1_walk.glb',
+      '/assets/traffic/pedestrians/woman2_walk.glb',
+      '/assets/traffic/pedestrians/woman3_walk.glb',
+      '/assets/traffic/pedestrians/woman4_walk.glb'
+    ]);
+    for (const relPath of allPaths) {
+      const fullPath = path.join(rootDir, 'public', relPath);
+      expect(fs.existsSync(fullPath)).toBe(true);
+      expect(fs.statSync(fullPath).size).toBeLessThan(650 * 1024);
+    }
+
+    const makePedTemplate = (variant: string): PedestrianTemplate => {
+      const root = new THREE.Group();
+      const bone = new THREE.Bone();
+      bone.name = 'hips';
+      root.add(bone);
+      const track = new THREE.VectorKeyframeTrack('hips.position', [0, 0.5, 1], [0, 0.9, 0, 0, 0.95, 0, 0, 0.9, 0]);
+      const walkClip = new THREE.AnimationClip('Walk', 1.0, [track]);
+      return { variant, scene: root, animations: [walkClip] };
+    };
+
+    const pool = new TrafficVisualPool();
+    pool.setPedestrianTemplates([
+      makePedTemplate('man1_walk'),
+      makePedTemplate('woman1_walk')
+    ]);
+    pool.addPedestrianTemplates([makePedTemplate('woman2_walk')]);
+    expect(pool.hasPedestrianTemplates()).toBe(true);
+
+    const vendorMesh = pool.acquire('vendor');
+    const touristMesh = pool.acquire('tourist');
+    const workerMesh = pool.acquire('office_worker');
+    expect(vendorMesh.userData.isGltfPedestrian).toBe(true);
+    expect(String(vendorMesh.userData.pedestrianVariant)).toMatch(/^woman/);
+    expect(touristMesh.userData.isGltfPedestrian).toBe(true);
+    expect(workerMesh.userData.isGltfPedestrian).toBe(true);
+
+    // Separate AnimationMixers must advance independently
+    const mA = vendorMesh.userData.pedestrianMixer as THREE.AnimationMixer;
+    const mB = touristMesh.userData.pedestrianMixer as THREE.AnimationMixer;
+    expect(mA).toBeInstanceOf(THREE.AnimationMixer);
+    expect(mB).toBeInstanceOf(THREE.AnimationMixer);
+    expect(mA).not.toBe(mB);
+    const beforeB = mB.time;
+    mA.update(0.25);
+    expect(mA.time).toBeGreaterThan(0);
+    expect(mB.time).toBe(beforeB);
+
+    // TrafficSpawner advances Walk mixer while moving & pauses while waiting at red light
+    const scene = new THREE.Scene();
+    const spawner = new TrafficSpawner(scene, pool);
+    expect(spawner.getHeavyModelStats().hasPedestrianGltf).toBe(true);
+    spawner.reset(4, 'medium');
+    spawner.clearAll();
+    const trySpawn = (
+      spawner as unknown as {
+        trySpawnAtDistance: (
+          spawnDist: number,
+          preferOncoming?: boolean,
+          forcedType?: 'tourist'
+        ) => boolean;
+      }
+    ).trySpawnAtDistance.bind(spawner);
+    expect(trySpawn(420, false, 'tourist')).toBe(true);
+
+    const pedObs = spawner.getActiveObstacles().find((o) => o.type === 'tourist');
+    expect(pedObs).toBeDefined();
+    const mixer = pedObs!.mesh.userData.pedestrianMixer as THREE.AnimationMixer;
+    pedObs!.lateralOffset = 0; // mid-road so pedestrian is actively crossing
+    pedObs!.intersectionId = null;
+    const t0 = mixer.time;
+    spawner.update(0.04, 300, 11.0);
+    expect(pedObs!.currentSpeed).toBeGreaterThan(0);
+    expect(mixer.time).toBeGreaterThan(t0);
+
+    // Force pedestrian to wait at intersection green light on sidewalk -> currentSpeed === 0 -> mixer holds steady
+    pedObs!.intersectionId = 1;
+    pedObs!.lateralOffset = 7.4; // on sidewalk outside halfRoad (6.75)
+    const tHoldStart = mixer.time;
+    spawner.update(0.04, 300, 1.0); // light green at t = 1.0
+    expect(pedObs!.currentSpeed).toBe(0);
+    expect(mixer.time).toBe(tHoldStart);
+
+    spawner.dispose();
+  });
+
+  it('ships optimized scooter & bicycle GLBs, builds multi-color/pattern liveries, and drives animated bicycle pools', () => {
+    const rootDir = fileURLToPath(new URL('../../', import.meta.url));
+    expect(MOTORBIKE_MODEL_PATHS).toEqual([
+      '/assets/traffic/bikes/scooter_rider.glb'
+    ]);
+    expect(BICYCLE_MODEL_PATHS).toEqual([
+      '/assets/traffic/bicycles/xehoa_dapxe.glb',
+      '/assets/traffic/bicycles/rider_male_bike.glb'
+    ]);
+    for (const relPath of [...MOTORBIKE_MODEL_PATHS, ...BICYCLE_MODEL_PATHS]) {
+      const fullPath = path.join(rootDir, 'public', relPath);
+      expect(fs.existsSync(fullPath)).toBe(true);
+      expect(fs.statSync(fullPath).size).toBeLessThan(1600 * 1024);
+    }
+
+    // Verify 8 distinct scooter liveries with multiple decal patterns preserve dark pixels & recolor neutral grey fairing pixels
+    expect(SCOOTER_LIVERIES).toHaveLength(8);
+    expect(new Set(SCOOTER_LIVERIES.map((l) => l.id)).size).toBe(8);
+    expect(new Set(SCOOTER_LIVERIES.map((l) => l.pattern)).size).toBe(4);
+
+    // 16x16 synthetic texture: dark rubber/plastics (18,18,18) + neutral fairing pixels (190,190,190)
+    const width = 16;
+    const height = 16;
+    const sample = new Uint8ClampedArray(width * height * 4);
+    for (let i = 0; i < width * height; i++) {
+      const base = i * 4;
+      const isDark = i === 0;
+      sample[base] = isDark ? 18 : 190;
+      sample[base + 1] = isDark ? 18 : 190;
+      sample[base + 2] = isDark ? 18 : 190;
+      sample[base + 3] = 255;
+    }
+
+    const liverySignatures = new Set<string>();
+    for (const livery of SCOOTER_LIVERIES) {
+      const recolored = recolorNeutralScooterRgba(sample, width, height, livery);
+      // Dark tire/trim pixel untouched
+      expect([recolored[0], recolored[1], recolored[2]]).toEqual([18, 18, 18]);
+      // Fairing pixels receive distinct colorway + pattern signature
+      const sigParts: number[] = [];
+      for (let px = 1; px < width * height; px += 17) {
+        sigParts.push(
+          recolored[px * 4],
+          recolored[px * 4 + 1],
+          recolored[px * 4 + 2]
+        );
+      }
+      liverySignatures.add(sigParts.join(','));
+    }
+    expect(liverySignatures.size).toBe(SCOOTER_LIVERIES.length);
+
+    // Verify Xe Hoa (5 patterned/colored) + Rider Male Bike (4 sporty colored) liveries are distinct
+    expect(XEHOA_LIVERIES).toHaveLength(5);
+    expect(new Set(XEHOA_LIVERIES.map((l) => l.id)).size).toBe(5);
+    expect(new Set(XEHOA_LIVERIES.map((l) => l.blousePattern)).size).toBe(5);
+    expect(BICYCLE_RIDER_LIVERIES).toHaveLength(4);
+    expect(new Set(BICYCLE_RIDER_LIVERIES.map((l) => l.id)).size).toBe(4);
+
+    // TrafficVisualPool rotates scooter & animated bicycle templates with independent AnimationMixers
+    const pool = new TrafficVisualPool();
+    const makeScooterTemplate = (variant: string): THREE.Group => {
+      const g = new THREE.Group();
+      g.userData.motorbikeVariant = variant;
+      g.userData.isGltfMotorbike = true;
+      g.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial()));
+      return g;
+    };
+    const makeBikeTemplate = (variant: string, clipName: string): AnimatedTrafficTemplate => {
+      const root = new THREE.Group();
+      root.userData.bicycleVariant = variant;
+      root.userData.isGltfBicycle = true;
+      root.userData.vehicleAnimBaseSpeed = 10;
+      const bone = new THREE.Bone();
+      bone.name = 'crank';
+      root.add(bone);
+      const track = new THREE.NumberKeyframeTrack('crank.rotation[x]', [0, 1], [0, Math.PI * 2]);
+      const clip = new THREE.AnimationClip(clipName, 1.0, [track]);
+      return { variant, scene: root, animations: [clip] };
+    };
+
+    pool.setMotorbikeTemplates(SCOOTER_LIVERIES.map((l) => makeScooterTemplate(l.id)));
+    pool.setBicycleTemplates([
+      makeBikeTemplate('xehoa_hanoi_classic', 'Game_XeHoa'),
+      makeBikeTemplate('bicycle_forest_green', 'Ride')
+    ]);
+    expect(pool.hasMotorbikeTemplates()).toBe(true);
+    expect(pool.hasBicycleTemplates()).toBe(true);
+
+    const seenScooters = new Set<string>();
+    for (let i = 0; i < 8; i++) {
+      const m = pool.acquire('motorbike');
+      expect(m.userData.isGltfMotorbike).toBe(true);
+      seenScooters.add(String(m.userData.motorbikeVariant));
+    }
+    expect(seenScooters.size).toBe(8);
+
+    const bikeA = pool.acquire('flower_bike');
+    const bikeB = pool.acquire('flower_bike');
+    expect(bikeA.userData.isGltfBicycle).toBe(true);
+    expect(bikeB.userData.isGltfBicycle).toBe(true);
+    const mixA = bikeA.userData.vehicleMixer as THREE.AnimationMixer;
+    const mixB = bikeB.userData.vehicleMixer as THREE.AnimationMixer;
+    expect(mixA).toBeInstanceOf(THREE.AnimationMixer);
+    expect(mixB).toBeInstanceOf(THREE.AnimationMixer);
+    expect(mixA).not.toBe(mixB);
+
+    // TrafficSpawner updates vehicleMixer when flower_bike moves and pauses when stopped at red light
+    const scene = new THREE.Scene();
+    const spawner = new TrafficSpawner(scene, pool);
+    const stats = spawner.getHeavyModelStats();
+    expect(stats.hasMotorbikeGltf).toBe(true);
+    expect(stats.hasBicycleGltf).toBe(true);
+
+    spawner.reset(7, 'medium'); // 2-lane road with intersections (id=1 at dist ~350-450)
+    spawner.clearAll();
+    const trySpawn = (
+      spawner as unknown as {
+        trySpawnAtDistance: (
+          spawnDist: number,
+          preferOncoming?: boolean,
+          forcedType?: 'flower_bike'
+        ) => boolean;
+      }
+    ).trySpawnAtDistance.bind(spawner);
+    expect(trySpawn(400, false, 'flower_bike')).toBe(true);
+    const bikeObs = spawner.getActiveObstacles().find((o) => o.type === 'flower_bike');
+    expect(bikeObs).toBeDefined();
+    const bikeMixer = bikeObs!.mesh.userData.vehicleMixer as THREE.AnimationMixer;
+    const prevTime = bikeMixer.time;
+    bikeObs!.currentSpeed = 10;
+    spawner.update(0.05, 100, 1.0); // green phase far from any red light -> moves & pedals
+    expect(bikeObs!.currentSpeed).toBeGreaterThan(0.05);
+    expect(bikeMixer.time).toBeGreaterThan(prevTime);
+
     spawner.dispose();
   });
 });

@@ -108,48 +108,38 @@
                 </header>
 
                 <div class="selector-section">
-                  <div class="section-label">1. Chọn xe giao hàng</div>
-                  <div class="bike-grid">
+                  <div class="section-header-row">
+                    <div class="section-label">1. Chọn xe giao hàng</div>
+                    <span id="bike-carousel-counter" class="bike-carousel-counter">1 / 4</span>
+                  </div>
+                  <div id="bike-carousel" class="bike-carousel">
                     <button
+                      id="btn-bike-prev"
                       type="button"
-                      class="bike-card active"
-                      data-bike="honda"
-                      id="select-bike-honda"
-                      aria-pressed="true"
+                      class="bike-nav-btn"
+                      aria-label="Xe trước"
+                      title="Xe trước"
                     >
-                      <span class="card-check" aria-hidden="true">
-                        <svg class="icon-svg icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
-                          <polyline points="20 6 9 17 4 12" />
-                        </svg>
-                      </span>
-                      <div class="bike-card-top">
-                        <span class="bike-name">Xe Côn Cổ Điển</span>
-                        <span class="bike-badge">Linh hoạt</span>
-                      </div>
-                      <p class="bike-tagline">Luồn lách phố cổ linh hoạt, vào cua gọn gàng</p>
-                      <div class="stat-rows" id="stats-honda"></div>
+                      <svg class="icon-svg icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <polyline points="15 18 9 12 15 6" />
+                      </svg>
                     </button>
-
+                    <div id="bike-carousel-viewport" class="bike-carousel-viewport">
+                      <div id="bike-carousel-track" class="bike-carousel-track"></div>
+                    </div>
                     <button
+                      id="btn-bike-next"
                       type="button"
-                      class="bike-card"
-                      data-bike="vinfast"
-                      id="select-bike-vinfast"
-                      aria-pressed="false"
+                      class="bike-nav-btn"
+                      aria-label="Xe tiếp theo"
+                      title="Xe tiếp theo"
                     >
-                      <span class="card-check" aria-hidden="true">
-                        <svg class="icon-svg icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
-                          <polyline points="20 6 9 17 4 12" />
-                        </svg>
-                      </span>
-                      <div class="bike-card-top">
-                        <span class="bike-name">Xe Máy Điện Evo</span>
-                        <span class="bike-badge teal">Tốc độ</span>
-                      </div>
-                      <p class="bike-tagline">Bứt tốc êm ái, tốc độ tối đa vượt trội</p>
-                      <div class="stat-rows" id="stats-vinfast"></div>
+                      <svg class="icon-svg icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <polyline points="9 18 15 12 9 6" />
+                      </svg>
                     </button>
                   </div>
+                  <div id="bike-carousel-dots" class="bike-carousel-dots" role="tablist" aria-label="Danh sách xe"></div>
                 </div>
 
                 <div class="selector-section">
@@ -284,6 +274,7 @@
               <div class="hud-subrow">
                 <span id="hud-combo-badge" class="status-pill clean">An toàn · 0 lỗi</span>
                 <span id="hud-fine-pill" class="status-pill fine-pill">📷 0 lỗi</span>
+                <span id="hud-test-ride-badge" class="status-pill test-ride-pill hidden">⏱ Chạy thử · 01:00</span>
                 <span id="hud-invuln-badge" class="status-pill invuln hidden">
                   Miễn thương 1,2s
                 </span>
@@ -562,6 +553,52 @@
                 GIAO CHUYẾN MỚI
               </button>
               <button id="btn-menu-victory" type="button" class="retro-btn ghost">
+                VỀ MENU CHÍNH
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Screen: Test Ride Expired Modal (1-minute limit for unowned bikes) -->
+        <section
+          id="screen-test-ride-over"
+          class="screen-overlay modal-backdrop hidden"
+          data-screen="test_ride_over"
+        >
+          <div class="modal-card retro-card">
+            <div class="retro-stamp warning">HẾT GIỜ CHẠY THỬ (01:00)</div>
+            <h2 class="modal-title gold-text">HẾT 1 PHÚT CHẠY THỬ XE!</h2>
+            <p id="test-over-desc" class="modal-desc">
+              Bạn đã trải nghiệm 1 phút chạy thử xe. Mở Cửa hàng xe để sở hữu vĩnh viễn và tích lũy tiền công!
+            </p>
+
+            <div class="ledger-box">
+              <div class="ledger-row">
+                <span>Mẫu xe chạy thử</span>
+                <strong id="test-over-bike">Suzuki RGV 120</strong>
+              </div>
+              <div class="ledger-row">
+                <span>Quãng đường trải nghiệm</span>
+                <strong id="test-over-distance">0 m</strong>
+              </div>
+              <div class="ledger-row">
+                <span>Giá niêm yết</span>
+                <strong id="test-over-price">500.000 đ</strong>
+              </div>
+              <div class="ledger-row total">
+                <span>Ví tích lũy hiện tại</span>
+                <strong id="test-over-wallet" class="gold-text">0 đ</strong>
+              </div>
+            </div>
+
+            <div class="modal-actions">
+              <button id="btn-test-over-shop" type="button" class="retro-cta">
+                MỞ CỬA HÀNG MUA XE
+              </button>
+              <button id="btn-test-over-retry" type="button" class="retro-btn secondary">
+                CHẠY THỬ LẠI (1 PHÚT)
+              </button>
+              <button id="btn-test-over-menu" type="button" class="retro-btn ghost">
                 VỀ MENU CHÍNH
               </button>
             </div>

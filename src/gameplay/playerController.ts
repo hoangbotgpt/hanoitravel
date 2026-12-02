@@ -226,6 +226,10 @@ export class PlayerController {
     return this.crashState.phase === 'riding' && this.input.brake;
   }
 
+  public isAccelerating(): boolean {
+    return this.crashState.phase === 'riding' && this.input.accelerate && !this.input.brake;
+  }
+
   public isBrakeLightLit(): boolean {
     return this.brakeLightLit;
   }

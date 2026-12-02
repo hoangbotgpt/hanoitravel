@@ -1,6 +1,8 @@
 import * as THREE from 'three';
+import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { HANOI_PALETTE } from '../config/artPalette.ts';
 import { OBSTACLE_TYPES, type ObstacleTypeId } from '../config/gameConfig.ts';
+import type { AnimatedTrafficTemplate, PedestrianTemplate } from './taxiLoader.ts';
 
 function createHeadlessTexture(r: number, g: number, b: number): THREE.DataTexture {
   const tex = new THREE.DataTexture(new Uint8Array([r, g, b, 255]), 1, 1, THREE.RGBAFormat);
@@ -89,6 +91,16 @@ export class TrafficVisualPool {
   private truckTemplateCursor = 0;
   private heavyTruckTemplates: THREE.Group[] = [];
   private heavyTruckTemplateCursor = 0;
+  private recklessMotoTemplates: THREE.Group[] = [];
+  private recklessMotoTemplateCursor = 0;
+  private motorbikeTemplates: THREE.Group[] = [];
+  private motorbikeTemplateCursor = 0;
+  private bicycleTemplates: AnimatedTrafficTemplate[] = [];
+  private bicycleTemplateCursor = 0;
+  private pedestrianTemplates: PedestrianTemplate[] = [];
+  private pedestrianTemplateCursor = 0;
+  private readonly pedestrianMixers: THREE.AnimationMixer[] = [];
+  private readonly vehicleMixers: THREE.AnimationMixer[] = [];
   private motorbikeColorVariant = 0;
   private carColorVariant = 0;
   private truckVariant = 0;
@@ -276,6 +288,14 @@ export class TrafficVisualPool {
           envMapIntensity: 1.4
         })
       ),
+      warningBlinker: track(
+        new THREE.MeshStandardMaterial({
+          color: 0xffaa00,
+          emissive: new THREE.Color(0xff9500),
+          emissiveIntensity: 0.6,
+          roughness: 0.25
+        })
+      ),
       // Tourist & Office Worker pedestrians
       touristCoral: track(
         new THREE.MeshStandardMaterial({ color: 0xe66a4c, roughness: 0.78 })
@@ -404,6 +424,22 @@ export class TrafficVisualPool {
     return this.heavyTruckTemplates.length > 0;
   }
 
+  public hasRecklessMotoTemplate(): boolean {
+    return this.recklessMotoTemplates.length > 0;
+  }
+
+  public hasMotorbikeTemplates(): boolean {
+    return this.motorbikeTemplates.length > 0;
+  }
+
+  public hasBicycleTemplates(): boolean {
+    return this.bicycleTemplates.length > 0;
+  }
+
+  public hasPedestrianTemplates(): boolean {
+    return this.pedestrianTemplates.length > 0;
+  }
+
   public setTaxiTemplate(template: THREE.Group): void {
     this.taxiTemplate = template;
     this.pools.taxi = [];
@@ -523,6 +559,212 @@ export class TrafficVisualPool {
     }
   }
 
+  private cloneRecklessMotoTemplate(template: THREE.Group): THREE.Group {
+    const clone = template.clone(true);
+    const warningBlinkers: THREE.Mesh[] = [];
+    for (const sx of [-0.24, 0.24]) {
+      const rearPod = new THREE.Mesh(this.geos.box, this.mats.warningBlinker);
+      rearPod.scale.set(0.08, 0.055, 0.055);
+      rearPod.position.set(sx, 0.84, 0.94);
+      rearPod.visible = false;
+      clone.add(rearPod);
+      warningBlinkers.push(rearPod);
+    }
+    for (const sx of [-0.26, 0.26]) {
+      const frontPod = new THREE.Mesh(this.geos.box, this.mats.warningBlinker);
+      frontPod.scale.set(0.08, 0.055, 0.055);
+      frontPod.position.set(sx, 0.86, -0.62);
+      frontPod.visible = false;
+      clone.add(frontPod);
+      warningBlinkers.push(frontPod);
+    }
+    clone.userData = {
+      ...template.userData,
+      isGltfRecklessMoto: true,
+      warningBlinkers
+    };
+    return clone;
+  }
+
+  public setRecklessMotoTemplates(templates: THREE.Group[]): void {
+    this.recklessMotoTemplates = [...templates];
+    this.recklessMotoTemplateCursor = 0;
+    this.pools.reckless_moto = [];
+    if (this.recklessMotoTemplates.length === 0) return;
+    const count = Math.max(12, this.recklessMotoTemplates.length * 2);
+    for (let i = 0; i < count; i++) {
+      const tpl = this.recklessMotoTemplates[i % this.recklessMotoTemplates.length];
+      this.pools.reckless_moto.push(this.cloneRecklessMotoTemplate(tpl));
+    }
+  }
+
+  public addRecklessMotoTemplates(templates: THREE.Group[]): void {
+    if (templates.length === 0) return;
+    this.recklessMotoTemplates.push(...templates);
+    for (const tpl of templates) {
+      this.pools.reckless_moto.push(this.cloneRecklessMotoTemplate(tpl));
+    }
+  }
+
+  private cloneMotorbikeTemplate(template: THREE.Group): THREE.Group {
+    const clone = template.clone(true);
+    clone.userData = { ...template.userData, isGltfMotorbike: true };
+    return clone;
+  }
+
+  public setMotorbikeTemplates(templates: THREE.Group[]): void {
+    this.motorbikeTemplates = [...templates];
+    this.motorbikeTemplateCursor = 0;
+    this.pools.motorbike = [];
+    if (this.motorbikeTemplates.length === 0) return;
+    const count = Math.max(16, this.motorbikeTemplates.length * 2);
+    for (let i = 0; i < count; i++) {
+      const tpl = this.motorbikeTemplates[i % this.motorbikeTemplates.length];
+      this.pools.motorbike.push(this.cloneMotorbikeTemplate(tpl));
+    }
+  }
+
+  public addMotorbikeTemplates(templates: THREE.Group[]): void {
+    if (templates.length === 0) return;
+    this.motorbikeTemplates.push(...templates);
+    for (const tpl of templates) {
+      const clone = this.cloneMotorbikeTemplate(tpl);
+      const insertIdx = Math.floor(this.pools.motorbike.length * 0.75);
+      this.pools.motorbike.splice(insertIdx, 0, clone);
+    }
+  }
+
+  private cloneBicycleTemplate(template: AnimatedTrafficTemplate): THREE.Group {
+    const clone = SkeletonUtils.clone(template.scene) as THREE.Group;
+    const mixer = new THREE.AnimationMixer(clone);
+    const clip =
+      THREE.AnimationClip.findByName(template.animations, 'Game_XeHoa') ??
+      THREE.AnimationClip.findByName(template.animations, 'Ride') ??
+      template.animations[0] ??
+      null;
+    let action: THREE.AnimationAction | null = null;
+    if (clip) {
+      action = mixer.clipAction(clip);
+      action.setLoop(THREE.LoopRepeat, Infinity);
+      action.play();
+      mixer.update(0);
+    }
+    this.vehicleMixers.push(mixer);
+    clone.userData = {
+      ...template.scene.userData,
+      isGltfBicycle: true,
+      bicycleVariant: template.variant,
+      vehicleMixer: mixer,
+      vehicleAction: action,
+      vehicleClipDuration: clip?.duration ?? 2,
+      vehicleAnimBaseSpeed:
+        typeof template.scene.userData.vehicleAnimBaseSpeed === 'number'
+          ? template.scene.userData.vehicleAnimBaseSpeed
+          : 10
+    };
+    return clone;
+  }
+
+  public setBicycleTemplates(templates: AnimatedTrafficTemplate[]): void {
+    this.bicycleTemplates = [...templates];
+    this.bicycleTemplateCursor = 0;
+    this.pools.flower_bike = [];
+    if (this.bicycleTemplates.length === 0) return;
+    const count = Math.max(10, this.bicycleTemplates.length);
+    for (let i = 0; i < count; i++) {
+      const tpl = this.bicycleTemplates[i % this.bicycleTemplates.length];
+      this.pools.flower_bike.push(this.cloneBicycleTemplate(tpl));
+    }
+  }
+
+  public addBicycleTemplates(templates: AnimatedTrafficTemplate[]): void {
+    if (templates.length === 0) return;
+    this.bicycleTemplates.push(...templates);
+    for (const tpl of templates) {
+      const clone = this.cloneBicycleTemplate(tpl);
+      const insertIdx = Math.floor(this.pools.flower_bike.length * 0.75);
+      this.pools.flower_bike.splice(insertIdx, 0, clone);
+    }
+  }
+
+  private clonePedestrianTemplate(template: PedestrianTemplate): THREE.Group {
+    const clone = SkeletonUtils.clone(template.scene) as THREE.Group;
+    const mixer = new THREE.AnimationMixer(clone);
+    const clip =
+      THREE.AnimationClip.findByName(template.animations, 'Walk') ??
+      template.animations[0] ??
+      null;
+    let walkAction: THREE.AnimationAction | null = null;
+    if (clip) {
+      walkAction = mixer.clipAction(clip);
+      walkAction.setLoop(THREE.LoopRepeat, Infinity);
+      walkAction.play();
+      mixer.update(0);
+    }
+    this.pedestrianMixers.push(mixer);
+    clone.userData = {
+      ...template.scene.userData,
+      isGltfPedestrian: true,
+      pedestrianVariant: template.variant,
+      pedestrianMixer: mixer,
+      pedestrianWalkAction: walkAction,
+      pedestrianClipDuration: clip?.duration ?? 1
+    };
+    return clone;
+  }
+
+  private getPedestrianPoolTemplates(type: 'vendor' | 'tourist' | 'office_worker'): PedestrianTemplate[] {
+    if (type === 'vendor') {
+      const women = this.pedestrianTemplates.filter((t) =>
+        t.variant.toLowerCase().startsWith('woman')
+      );
+      if (women.length > 0) return women;
+    }
+    return this.pedestrianTemplates;
+  }
+
+  public setPedestrianTemplates(templates: PedestrianTemplate[]): void {
+    this.pedestrianTemplates = [...templates];
+    this.pedestrianTemplateCursor = 0;
+    const pedTypes: ReadonlyArray<{ type: 'tourist' | 'office_worker' | 'vendor'; offset: number }> = [
+      { type: 'tourist', offset: 0 },
+      { type: 'office_worker', offset: 1 },
+      { type: 'vendor', offset: 2 }
+    ];
+    for (const entry of pedTypes) {
+      this.pools[entry.type] = [];
+      const candidates = this.getPedestrianPoolTemplates(entry.type);
+      if (candidates.length === 0) continue;
+      for (let i = 0; i < 6; i++) {
+        const tpl = candidates[(i + entry.offset) % candidates.length];
+        this.pools[entry.type].push(this.clonePedestrianTemplate(tpl));
+      }
+    }
+  }
+
+  public addPedestrianTemplates(templates: PedestrianTemplate[]): void {
+    if (templates.length === 0) return;
+    this.pedestrianTemplates.push(...templates);
+    const pedTypes: ReadonlyArray<'tourist' | 'office_worker' | 'vendor'> = [
+      'tourist',
+      'office_worker',
+      'vendor'
+    ];
+    for (const pedType of pedTypes) {
+      for (const tpl of templates) {
+        if (
+          pedType === 'vendor' &&
+          !tpl.variant.toLowerCase().startsWith('woman')
+        ) {
+          continue;
+        }
+        const clone = this.clonePedestrianTemplate(tpl);
+        const insertIdx = Math.floor(this.pools[pedType].length * 0.6);
+        this.pools[pedType].splice(insertIdx, 0, clone);
+      }
+    }
+  }
+
   private cloneTaxiFromTemplate(template: THREE.Group): THREE.Group {
     const clone = template.clone(true);
     const wheelNames = ['Wheel_FL', 'Wheel_FR', 'Wheel_RL', 'Wheel_RR'] as const;
@@ -544,27 +786,91 @@ export class TrafficVisualPool {
     const obj = pool.pop() ?? this.createVisual(type);
     obj.visible = true;
     obj.rotation.set(0, 0, 0);
+    const action = obj.userData.pedestrianWalkAction as
+      | THREE.AnimationAction
+      | undefined;
+    const mixer = obj.userData.pedestrianMixer as THREE.AnimationMixer | undefined;
+    const duration =
+      typeof obj.userData.pedestrianClipDuration === 'number'
+        ? obj.userData.pedestrianClipDuration
+        : 1;
+    if (action && mixer) {
+      action.time = Math.random() * duration;
+      mixer.update(0);
+    }
+    const vehAction = obj.userData.vehicleAction as
+      | THREE.AnimationAction
+      | undefined;
+    const vehMixer = obj.userData.vehicleMixer as THREE.AnimationMixer | undefined;
+    const vehDuration =
+      typeof obj.userData.vehicleClipDuration === 'number'
+        ? obj.userData.vehicleClipDuration
+        : 2;
+    if (vehAction && vehMixer) {
+      vehAction.time = Math.random() * vehDuration;
+      vehMixer.update(0);
+    }
     return obj;
   }
 
   public release(type: ObstacleTypeId, obj: THREE.Group): void {
     obj.visible = false;
-    this.pools[type].push(obj);
+    this.pools[type].unshift(obj);
   }
 
   private createVisual(type: ObstacleTypeId): THREE.Group {
     switch (type) {
       case 'motorbike':
+        if (this.motorbikeTemplates.length > 0) {
+          const tpl =
+            this.motorbikeTemplates[
+              this.motorbikeTemplateCursor++ % this.motorbikeTemplates.length
+            ];
+          return this.cloneMotorbikeTemplate(tpl);
+        }
         return this.buildMotorbike();
       case 'reckless_moto':
+        if (this.recklessMotoTemplates.length > 0) {
+          const tpl =
+            this.recklessMotoTemplates[
+              this.recklessMotoTemplateCursor++ % this.recklessMotoTemplates.length
+            ];
+          return this.cloneRecklessMotoTemplate(tpl);
+        }
         return this.buildRecklessMoto();
       case 'flower_bike':
+        if (this.bicycleTemplates.length > 0) {
+          const tpl =
+            this.bicycleTemplates[
+              this.bicycleTemplateCursor++ % this.bicycleTemplates.length
+            ];
+          return this.cloneBicycleTemplate(tpl);
+        }
         return this.buildFlowerBike();
       case 'vendor':
+        if (this.pedestrianTemplates.length > 0) {
+          const cands = this.getPedestrianPoolTemplates('vendor');
+          const tpl = cands[this.pedestrianTemplateCursor++ % cands.length];
+          return this.clonePedestrianTemplate(tpl);
+        }
         return this.buildVendor();
       case 'tourist':
+        if (this.pedestrianTemplates.length > 0) {
+          const tpl =
+            this.pedestrianTemplates[
+              this.pedestrianTemplateCursor++ % this.pedestrianTemplates.length
+            ];
+          return this.clonePedestrianTemplate(tpl);
+        }
         return this.buildTourist();
       case 'office_worker':
+        if (this.pedestrianTemplates.length > 0) {
+          const tpl =
+            this.pedestrianTemplates[
+              this.pedestrianTemplateCursor++ % this.pedestrianTemplates.length
+            ];
+          return this.clonePedestrianTemplate(tpl);
+        }
         return this.buildOfficeWorker();
       case 'car':
         if (this.carTemplates.length > 0) {
@@ -1511,6 +1817,32 @@ export class TrafficVisualPool {
       this.disposeTemplate(heavyTruckTpl);
     }
     this.heavyTruckTemplates = [];
+    for (const rmTpl of this.recklessMotoTemplates) {
+      this.disposeTemplate(rmTpl);
+    }
+    this.recklessMotoTemplates = [];
+    for (const mbTpl of this.motorbikeTemplates) {
+      this.disposeTemplate(mbTpl);
+    }
+    this.motorbikeTemplates = [];
+    for (const mixer of this.vehicleMixers) {
+      mixer.stopAllAction();
+      mixer.uncacheRoot(mixer.getRoot());
+    }
+    this.vehicleMixers.length = 0;
+    for (const bikeTpl of this.bicycleTemplates) {
+      this.disposeTemplate(bikeTpl.scene);
+    }
+    this.bicycleTemplates = [];
+    for (const mixer of this.pedestrianMixers) {
+      mixer.stopAllAction();
+      mixer.uncacheRoot(mixer.getRoot());
+    }
+    this.pedestrianMixers.length = 0;
+    for (const pedTpl of this.pedestrianTemplates) {
+      this.disposeTemplate(pedTpl.scene);
+    }
+    this.pedestrianTemplates = [];
     for (const item of this.disposables) {
       item.dispose();
     }
